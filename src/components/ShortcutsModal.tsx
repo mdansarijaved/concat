@@ -24,6 +24,7 @@ const SHORTCUT_GROUPS = [
     title: 'Editing & Timeline',
     items: [
       ['Split Clip at Playhead', '⌘B'],
+      ['Insert Freeze Frame (2s)', '⇧F'],
       ['Delete Selected Clip', '⌫'],
       ['Ripple Delete (Close Gap)', '⇧⌫'],
       ['Duplicate Selected Clip', '⌘D'],

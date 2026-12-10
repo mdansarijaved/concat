@@ -685,6 +685,102 @@ export function useEditorStore() {
     [commit]
   );
 
+  const insertFreezeFrame = useCallback(
+    (
+      clipId: string,
+      atTime: number,
+      frameDataUrl: string,
+      frameWidth: number,
+      frameHeight: number,
+      freezeDuration = 2.0
+    ) => {
+      commit((prev) => {
+        const seq = prev.sequences.find((s) => s.id === prev.activeSequenceId);
+        if (!seq) return prev;
+        const vid = seq.clips.find((c) => c.id === clipId && c.type === 'video');
+        if (!vid) return prev;
+
+        const clampedT = clamp(atTime, vid.startTime + 0.05, vid.startTime + vid.duration - 0.05);
+        const mediaId = uid('media');
+        const freezeClipId = uid('clip');
+        const cleanName = vid.name.replace(/\.[^.]+$/, '');
+
+        const freezeMedia: MediaItem = {
+          id: mediaId,
+          name: `${cleanName}_freeze.jpg`,
+          kind: 'image',
+          subCategory: 'processed',
+          duration: freezeDuration,
+          width: frameWidth,
+          height: frameHeight,
+          url: frameDataUrl,
+          thumbnailUrl: frameDataUrl,
+          filmstripFrames: [frameDataUrl],
+          createdAt: Date.now(),
+        };
+
+        const firstDur = Number((clampedT - vid.startTime).toFixed(3));
+        const secondDur = Number((vid.startTime + vid.duration - clampedT).toFixed(3));
+        const canSplit = firstDur >= 0.12 && secondDur >= 0.12;
+
+        const freezeStart = canSplit ? clampedT : vid.startTime + vid.duration;
+        const freezeClip: TimelineClip = {
+          id: freezeClipId,
+          trackId: vid.trackId,
+          type: 'video',
+          name: `Freeze · ${cleanName}`,
+          mediaId,
+          startTime: Number(freezeStart.toFixed(3)),
+          duration: freezeDuration,
+          trimStart: 0,
+          sourceDuration: 60,
+          transform: vid.transform ? { ...vid.transform } : { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 },
+        };
+
+        const nextClips: TimelineClip[] = [];
+        for (const c of seq.clips) {
+          if (c.id === vid.id) {
+            if (canSplit) {
+              const leftPart: TimelineClip = {
+                ...c,
+                duration: firstDur,
+                transitionOut: undefined,
+              };
+              const rightPart: TimelineClip = {
+                ...c,
+                id: uid('clip'),
+                startTime: Number((clampedT + freezeDuration).toFixed(3)),
+                duration: secondDur,
+                trimStart: Number((c.trimStart + firstDur * (c.audio?.speed ?? 1)).toFixed(3)),
+                transitionIn: undefined,
+              };
+              nextClips.push(leftPart, freezeClip, rightPart);
+            } else {
+              nextClips.push(c, freezeClip);
+            }
+          } else if (c.trackId === vid.trackId && c.startTime >= freezeStart - 0.01) {
+            nextClips.push({
+              ...c,
+              startTime: Number((c.startTime + freezeDuration).toFixed(3)),
+            });
+          } else {
+            nextClips.push(c);
+          }
+        }
+
+        return {
+          ...prev,
+          selectedClipIds: [freezeClipId],
+          mediaLibrary: [freezeMedia, ...prev.mediaLibrary],
+          sequences: prev.sequences.map((s) =>
+            s.id === seq.id ? { ...s, clips: nextClips } : s
+          ),
+        };
+      });
+    },
+    [commit]
+  );
+
   const setSequenceFormat = useCallback(
     (width: number, height: number, fps?: number) => {
       updateActiveSequence((seq) => ({
@@ -929,6 +1025,7 @@ export function useEditorStore() {
     deleteClips,
     duplicateClips,
     detachAudio,
+    insertFreezeFrame,
     setSequenceFormat,
     loadTemplate,
     resetProject,

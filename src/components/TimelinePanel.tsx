@@ -75,6 +75,7 @@ interface TimelinePanelProps {
   onDeleteClips: (ids: string[], ripple?: boolean) => void;
   onDuplicateClips: (ids: string[]) => void;
   onDetachAudio: (clipId: string) => void;
+  onInsertFreezeFrame: (clipId: string) => void;
   onToggleSnapping: () => void;
   onToggleMasterMute: () => void;
   onQuickAddText: () => void;
@@ -125,6 +126,7 @@ export function TimelinePanel({
   onDeleteClips,
   onDuplicateClips,
   onDetachAudio,
+  onInsertFreezeFrame,
   onToggleSnapping,
   onToggleMasterMute,
   onQuickAddText,
@@ -147,6 +149,7 @@ export function TimelinePanel({
   const [rippleMode, setRippleMode] = useState(false);
   const [density, setDensity] = useState<TrackDensity>('standard');
   const [snapLineTime, setSnapLineTime] = useState<number | null>(null);
+  const [rulerHoverTime, setRulerHoverTime] = useState<number | null>(null);
   const [openMenu, setOpenMenu] = useState<'addTrack' | 'density' | 'markers' | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; clipId: string } | null>(
     null
@@ -1012,7 +1015,20 @@ export function TimelinePanel({
         >
           <div className="timeline-canvas-inner" style={{ width: canvasWidth }}>
             {/* Timecode Ruler */}
-            <div className="time-ruler" onMouseDown={startScrubRuler}>
+            <div
+              className="time-ruler"
+              onMouseDown={startScrubRuler}
+              onMouseMove={(e) => setRulerHoverTime(clientXToTime(e.clientX))}
+              onMouseLeave={() => setRulerHoverTime(null)}
+            >
+              {rulerHoverTime !== null && (
+                <div
+                  className="ruler-skimmer-badge"
+                  style={{ left: Math.max(28, rulerHoverTime * zoom) }}
+                >
+                  {formatTimecode(rulerHoverTime, activeSequence.fps)}
+                </div>
+              )}
               {hasWorkArea && (
                 <div
                   className="work-area-bar"
@@ -1387,6 +1403,10 @@ export function TimelinePanel({
               <div className="snap-indicator-line" style={{ left: snapLineTime * zoom }} />
             )}
 
+            {rulerHoverTime !== null && (
+              <div className="ruler-skimmer-line" style={{ left: rulerHoverTime * zoom }} />
+            )}
+
             {/* GPU-Composited 60fps Playhead */}
             <div
               ref={playheadRef}
@@ -1449,15 +1469,27 @@ export function TimelinePanel({
               <span className="dropdown-shortcut">⌘D</span>
             </button>
             {target.type === 'video' && (
-              <button
-                className="dropdown-item"
-                onClick={() => {
-                  onDetachAudio(target.id);
-                  setContextMenu(null);
-                }}
-              >
-                <span>Detach Audio to Track</span>
-              </button>
+              <>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    onInsertFreezeFrame(target.id);
+                    setContextMenu(null);
+                  }}
+                >
+                  <span>Insert Freeze Frame (2s)</span>
+                  <span className="dropdown-shortcut">⇧F</span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    onDetachAudio(target.id);
+                    setContextMenu(null);
+                  }}
+                >
+                  <span>Detach Audio to Track</span>
+                </button>
+              </>
             )}
             <button
               className="dropdown-item"

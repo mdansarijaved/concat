@@ -288,6 +288,81 @@ export function VideoEditorApp() {
     setZoom(targetZoom);
   }, [totalDuration]);
 
+  const handleInsertFreezeFrame = useCallback(
+    (explicitClipId?: string) => {
+      const t = playbackClock.time;
+      const targetVideo =
+        (explicitClipId
+          ? activeSequence.clips.find((c) => c.id === explicitClipId && c.type === 'video')
+          : null) ||
+        (selectedClip?.type === 'video' &&
+        t >= selectedClip.startTime &&
+        t <= selectedClip.startTime + selectedClip.duration
+          ? selectedClip
+          : null) ||
+        activeSequence.clips.find(
+          (c) => c.type === 'video' && !c.disabled && t >= c.startTime && t <= c.startTime + c.duration
+        ) ||
+        (selectedClip?.type === 'video' ? selectedClip : null);
+
+      if (!targetVideo || !targetVideo.mediaId) {
+        showToast('Move playhead over a video clip to insert a Freeze Frame');
+        return;
+      }
+
+      const media = mediaMap.get(targetVideo.mediaId);
+      if (!media) return;
+      const asset = mediaCache.get(media);
+      const source: CanvasImageSource | undefined =
+        asset?.videoEl && asset.videoEl.readyState >= 2
+          ? asset.videoEl
+          : asset?.imageEl?.complete && asset.imageEl.naturalWidth > 0
+            ? asset.imageEl
+            : asset?.fallbackImageEl?.complete && asset.fallbackImageEl.naturalWidth > 0
+              ? asset.fallbackImageEl
+              : undefined;
+
+      let dataUrl = media.thumbnailUrl || media.url || '';
+      let fw = media.width || 1920;
+      let fh = media.height || 1080;
+
+      if (source) {
+        const sw =
+          source instanceof HTMLVideoElement
+            ? source.videoWidth || 1920
+            : (source as HTMLImageElement).naturalWidth || 1920;
+        const sh =
+          source instanceof HTMLVideoElement
+            ? source.videoHeight || 1080
+            : (source as HTMLImageElement).naturalHeight || 1080;
+        const scale = Math.min(1, 1920 / Math.max(1, sw));
+        fw = Math.max(2, Math.round(sw * scale));
+        fh = Math.max(2, Math.round(sh * scale));
+        try {
+          const cap = document.createElement('canvas');
+          cap.width = fw;
+          cap.height = fh;
+          const cctx = cap.getContext('2d');
+          if (cctx) {
+            cctx.drawImage(source, 0, 0, fw, fh);
+            dataUrl = cap.toDataURL('image/jpeg', 0.92);
+          }
+        } catch {
+          // fallback to thumbnailUrl if canvas is tainted
+        }
+      }
+
+      if (!dataUrl) {
+        showToast('Wait for video frame to load before capturing Freeze Frame');
+        return;
+      }
+
+      store.insertFreezeFrame(targetVideo.id, t, dataUrl, fw, fh, 2.0);
+      showToast('Inserted 2.0s Freeze Frame at playhead (saved to Processed bin)');
+    },
+    [activeSequence.clips, mediaMap, selectedClip, showToast, store]
+  );
+
   // Command Palette Action Registry
   const paletteActions = useMemo<PaletteAction[]>(
     () => [
@@ -339,6 +414,13 @@ export function VideoEditorApp() {
           store.splitAtTime(playbackClock.time);
           showToast('Split clip at playhead');
         },
+      },
+      {
+        id: 'freeze-frame',
+        category: 'Edit',
+        label: 'Insert Freeze Frame at Playhead (2s)',
+        shortcut: '⇧F',
+        run: () => handleInsertFreezeFrame(),
       },
       {
         id: 'ripple-del',
@@ -466,6 +548,7 @@ export function VideoEditorApp() {
     [
       activeSequence.inPoint,
       activeSequence.outPoint,
+      handleInsertFreezeFrame,
       handleTogglePlay,
       handleToggleVoiceRecord,
       isPlaying,
@@ -522,6 +605,9 @@ export function VideoEditorApp() {
         e.preventDefault();
         store.addMarker(playbackClock.time);
         showToast('Marker added');
+      } else if (key === 'f' && e.shiftKey && !meta) {
+        e.preventDefault();
+        handleInsertFreezeFrame();
       } else if (key === 'n' && !meta) {
         e.preventDefault();
         setSnapping((v) => !v);
@@ -586,6 +672,7 @@ export function VideoEditorApp() {
     activeSequence.fps,
     activeSequence.inPoint,
     activeSequence.outPoint,
+    handleInsertFreezeFrame,
     handleSeek,
     handleTogglePlay,
     showToast,
@@ -900,6 +987,7 @@ export function VideoEditorApp() {
           store.detachAudio(id);
           showToast('Detached audio to Audio track');
         }}
+        onInsertFreezeFrame={(id) => handleInsertFreezeFrame(id)}
         onToggleSnapping={() => setSnapping((v) => !v)}
         onToggleMasterMute={() => setMasterMuted((v) => !v)}
         onQuickAddText={() => {
