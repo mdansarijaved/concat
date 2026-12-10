@@ -210,6 +210,8 @@ struct GradeUniforms {
   gainInvW: vec4<f32>,
   texelInfo: vec4<f32>, // invH, width, height, splitCompareX
   curveInfo: vec4<f32>, // x: curveStrength (0..1), yzw: pad
+  fx0: vec4<f32>, // pixelate, posterize, glitch, fisheye
+  fx1: vec4<f32>, // halftone, specialMode (0..12), specialStrength, letterbox
 };
 
 @group(0) @binding(0) var<uniform> g: GradeUniforms;
@@ -244,19 +246,92 @@ fn hash12(p: vec2<f32>, t: f32) -> f32 {
   return fract((p3.x + p3.y) * p3.z);
 }
 
+fn thermalColor(t: f32) -> vec3<f32> {
+  let x = clamp(t, 0.0, 1.0);
+  if (x < 0.25) {
+    let k = x / 0.25;
+    return vec3<f32>(0.06 + k * 0.26, 0.02 + k * 0.04, 0.22 + k * 0.45);
+  }
+  if (x < 0.52) {
+    let k = (x - 0.25) / 0.27;
+    return vec3<f32>(0.32 + k * 0.56, 0.06 + k * 0.08, 0.67 - k * 0.42);
+  }
+  if (x < 0.78) {
+    let k = (x - 0.52) / 0.26;
+    return vec3<f32>(0.88 + k * 0.12, 0.14 + k * 0.64, 0.25 - k * 0.22);
+  }
+  let k = (x - 0.78) / 0.22;
+  return vec3<f32>(1.0, 0.78 + k * 0.22, 0.03 + k * 0.94);
+}
+
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   var uv = in.uv;
+  let origUv = in.uv;
   let texel = vec2<f32>(g.gainInvW.w, g.texelInfo.x);
   let timeSec = g.liftTime.w;
   let splitX = g.texelInfo.w;
+  let mode = i32(round(g.fx1.y));
+  let ms = g.fx1.z;
 
-  if (splitX > 0.01 && uv.x < splitX) {
-    var raw = textureSampleLevel(sceneTex, sceneSampler, uv, 0.0).rgb;
-    if (abs(uv.x - splitX) < texel.x * 1.6) {
+  if (splitX > 0.01 && origUv.x < splitX) {
+    var raw = textureSampleLevel(sceneTex, sceneSampler, origUv, 0.0).rgb;
+    if (abs(origUv.x - splitX) < texel.x * 1.6) {
       raw = vec3<f32>(0.95, 0.95, 0.95);
     }
     return vec4<f32>(raw, 1.0);
+  }
+
+  // Mirror Split (3) & Kaleidoscope 4x (4)
+  if (mode == 3 && ms > 0.01) {
+    if (uv.x > 0.5) {
+      uv.x = 1.0 - uv.x;
+    }
+  } else if (mode == 4 && ms > 0.01) {
+    var ku = abs(uv.x - 0.5) * 2.0;
+    var kv = abs(uv.y - 0.5) * 2.0;
+    if (ku > 0.5) { ku = 1.0 - ku; }
+    if (kv > 0.5) { kv = 1.0 - kv; }
+    uv = clamp(vec2<f32>(ku * 1.85, kv * 1.85), vec2<f32>(0.0), vec2<f32>(1.0));
+  }
+
+  // Fisheye / Barrel / Pincushion / CRT Curvature (9)
+  let warpAmt = g.fx0.w + select(0.0, 0.32 * ms, mode == 9);
+  if (abs(warpAmt) > 0.01) {
+    let dv = uv - vec2<f32>(0.5, 0.5);
+    let r2 = dot(dv, dv);
+    uv = vec2<f32>(0.5, 0.5) + dv * (1.0 + warpAmt * 1.35 * r2);
+  }
+
+  // CRT Curved Tube Black Border
+  if (mode == 9) {
+    let outOfBounds = (uv.x < 0.01 || uv.x > 0.99) || (uv.y < 0.01 || uv.y > 0.99);
+    if (outOfBounds) {
+      return vec4<f32>(0.02, 0.02, 0.02, 1.0);
+    }
+  }
+  uv = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+
+  // Pixelate / Mosaic Block Quantization
+  if (g.fx0.x > 0.01) {
+    let aspect = g.texelInfo.y / max(1.0, g.texelInfo.z);
+    let cellsX = max(14.0, 140.0 - g.fx0.x * 116.0);
+    let cellsY = max(8.0, cellsX / max(0.35, aspect));
+    uv = vec2<f32>(
+      (floor(uv.x * cellsX) + 0.5) / cellsX,
+      (floor(uv.y * cellsY) + 0.5) / cellsY
+    );
+  }
+
+  // Animated Digital Glitch Horizontal Slice Tearing
+  if (g.fx0.z > 0.01) {
+    let sliceY = floor(uv.y * 26.0);
+    let tick = floor(timeSec * 12.0);
+    let rnd = fract(sin(sliceY * 127.1 + tick * 31.7) * 43758.5453);
+    if (rnd > (0.78 - g.fx0.z * 0.22)) {
+      let shift = (rnd - 0.86) * 0.24 * g.fx0.z;
+      uv.x = clamp(uv.x + shift, 0.0, 1.0);
+    }
   }
 
   if (g.p3.z > 0.01) {
@@ -264,16 +339,65 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     uv.x = clamp(uv.x + wobble, 0.0, 1.0);
   }
 
-  let ca = (g.p2.z * 0.006) + (g.p3.z * 0.0035);
+  let ca = (g.p2.z * 0.006) + (g.p3.z * 0.0035) + (g.fx0.z * 0.014);
   var rgb: vec3<f32>;
   if (ca > 0.0002) {
-    let dir = (uv - vec2<f32>(0.5, 0.5)) * ca;
+    let dir = (uv - vec2<f32>(0.5, 0.5)) * ca + vec2<f32>(g.fx0.z * 0.006, 0.0);
     let r = textureSampleLevel(sceneTex, sceneSampler, clamp(uv + dir, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).r;
     let gr = textureSampleLevel(sceneTex, sceneSampler, uv, 0.0).g;
     let b = textureSampleLevel(sceneTex, sceneSampler, clamp(uv - dir, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).b;
     rgb = vec3<f32>(r, gr, b);
   } else {
     rgb = textureSampleLevel(sceneTex, sceneSampler, uv, 0.0).rgb;
+  }
+
+  // Radial Zoom Blur (7)
+  if (mode == 7 && ms > 0.01) {
+    let rDir = (uv - vec2<f32>(0.5, 0.5)) * 0.075 * ms;
+    var rAcc = rgb;
+    rAcc += textureSampleLevel(sceneTex, sceneSampler, clamp(uv - rDir * 0.25, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    rAcc += textureSampleLevel(sceneTex, sceneSampler, clamp(uv - rDir * 0.5, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    rAcc += textureSampleLevel(sceneTex, sceneSampler, clamp(uv - rDir * 0.75, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    rAcc += textureSampleLevel(sceneTex, sceneSampler, clamp(uv - rDir, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    rgb = rAcc * 0.2;
+  }
+
+  // Tilt-Shift Miniature Vertical Depth-of-Field Blur (8)
+  if (mode == 8 && ms > 0.01) {
+    let fDist = abs(origUv.y - 0.52);
+    if (fDist > 0.16) {
+      let blurRad = clamp((fDist - 0.16) * 24.0 * ms, 0.0, 12.0);
+      let ts = texel * blurRad;
+      var tAcc = rgb * 0.24;
+      tAcc += textureSampleLevel(sceneTex, sceneSampler, clamp(uv + vec2<f32>( ts.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.19;
+      tAcc += textureSampleLevel(sceneTex, sceneSampler, clamp(uv + vec2<f32>(-ts.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.19;
+      tAcc += textureSampleLevel(sceneTex, sceneSampler, clamp(uv + vec2<f32>(0.0,  ts.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.19;
+      tAcc += textureSampleLevel(sceneTex, sceneSampler, clamp(uv + vec2<f32>(0.0, -ts.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.19;
+      rgb = tAcc;
+    }
+  }
+
+  // Anamorphic Horizontal Lens Streak Flare (12)
+  if (mode == 12 && ms > 0.01) {
+    var streak = 0.0;
+    for (var s: i32 = -3; s <= 3; s++) {
+      let sUv = clamp(uv + vec2<f32>(f32(s) * 0.022, 0.0), vec2<f32>(0.0), vec2<f32>(1.0));
+      let sc = textureSampleLevel(sceneTex, sceneSampler, sUv, 0.0).rgb;
+      let sl = dot(sc, vec3<f32>(0.2126, 0.7152, 0.0722));
+      streak += max(0.0, sl - 0.62) * 0.42;
+    }
+    rgb += vec3<f32>(0.26, 0.68, 1.0) * streak * ms;
+  }
+
+  // Neon Edge Outline Sobel (5)
+  if (mode == 5 && ms > 0.01) {
+    let eL = dot(textureSampleLevel(sceneTex, sceneSampler, clamp(uv - vec2<f32>(texel.x * 2.0, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let eR = dot(textureSampleLevel(sceneTex, sceneSampler, clamp(uv + vec2<f32>(texel.x * 2.0, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let eU = dot(textureSampleLevel(sceneTex, sceneSampler, clamp(uv - vec2<f32>(0.0, texel.y * 2.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let eD = dot(textureSampleLevel(sceneTex, sceneSampler, clamp(uv + vec2<f32>(0.0, texel.y * 2.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let edge = clamp(length(vec2<f32>(eR - eL, eD - eU)) * 6.5, 0.0, 1.0);
+    let neonCol = vec3<f32>(0.2 + 0.8 * origUv.x, 0.88 - 0.42 * origUv.x, 1.0) * edge;
+    rgb = rgb * (1.0 - 0.82 * ms) + neonCol * ms;
   }
 
   if (g.p2.w > 0.08) {
@@ -360,12 +484,53 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     rgb = mix(rgb, vec3<f32>(cr, cg, cb), cStrength);
   }
 
-  if (g.p3.z > 0.01) {
+  // Special Creative Color/Optical Modes (Thermal, Night Vision, Infrared, X-Ray, Solarize)
+  if (mode == 1 && ms > 0.01) {
+    let tLum = clamp(dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    rgb = mix(rgb, thermalColor(tLum), ms);
+  } else if (mode == 2 && ms > 0.01) {
+    let nLum = clamp(dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * 1.28, 0.0, 1.0);
+    let nvg = vec3<f32>(nLum * 0.14, pow(max(nLum, 0.0001), 0.8) * 1.05, nLum * 0.24);
+    rgb = mix(rgb, nvg, ms);
+  } else if (mode == 6 && ms > 0.01) {
+    let ir = vec3<f32>(clamp(rgb.g * 1.25 + rgb.r * 0.15, 0.0, 1.0), clamp(rgb.b * 0.85 + rgb.r * 0.22, 0.0, 1.0), clamp(rgb.b * 0.72 + rgb.g * 0.15, 0.0, 1.0));
+    rgb = mix(rgb, ir, ms);
+  } else if (mode == 10 && ms > 0.01) {
+    let xLum = clamp(1.0 - dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    let xray = vec3<f32>(pow(max(xLum, 0.0001), 1.25) * 0.52, pow(max(xLum, 0.0001), 0.95) * 0.92, pow(max(xLum, 0.0001), 0.82) * 1.08);
+    rgb = mix(rgb, xray, ms);
+  } else if (mode == 11 && ms > 0.01) {
+    let sol = vec3<f32>(
+      select(rgb.r * 2.0, (1.0 - rgb.r) * 2.0, rgb.r > 0.5),
+      select(rgb.g * 2.0, (1.0 - rgb.g) * 2.0, rgb.g > 0.5),
+      select(rgb.b * 2.0, (1.0 - rgb.b) * 2.0, rgb.b > 0.5)
+    );
+    rgb = mix(rgb, sol, ms);
+  }
+
+  // Posterize Graphic Banding
+  if (g.fx0.y > 0.01) {
+    let levels = max(2.0, round(14.0 - g.fx0.y * 10.5));
+    rgb = round(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * levels) / levels;
+  }
+
+  // Comic / Print Halftone Dot Screen
+  if (g.fx1.x > 0.01) {
+    let hLum = clamp(dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    let dotPat = (sin(in.pos.x * 0.9) * sin(in.pos.y * 0.9)) * 0.5 + 0.5;
+    let ink = select(0.16, 1.06, hLum > dotPat * 0.92);
+    rgb = mix(rgb, rgb * ink, g.fx1.x * 0.82);
+  }
+
+  let scanStrength = max(g.p3.z, max(select(0.0, 0.85 * ms, mode == 2), select(0.0, 1.0 * ms, mode == 9)));
+  if (scanStrength > 0.01) {
     let scan = sin(in.pos.y * 1.65) * 0.5 + 0.5;
-    rgb *= 1.0 - (0.16 * g.p3.z * scan);
-    let trackY = fract(timeSec * 0.18);
-    let trackBar = exp(-abs(uv.y - trackY) * 45.0) * 0.1 * g.p3.z;
-    rgb += vec3<f32>(trackBar);
+    rgb *= 1.0 - (0.18 * scanStrength * scan);
+    if (g.p3.z > 0.01) {
+      let trackY = fract(timeSec * 0.18);
+      let trackBar = exp(-abs(origUv.y - trackY) * 45.0) * 0.1 * g.p3.z;
+      rgb += vec3<f32>(trackBar);
+    }
   }
 
   if (g.p3.y > 0.01) {
@@ -374,9 +539,17 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   }
 
   if (g.p3.x > 0.01) {
-    let d = distance(uv, vec2<f32>(0.5, 0.5));
+    let d = distance(origUv, vec2<f32>(0.5, 0.5));
     let vig = smoothstep(0.32, 0.88, d) * g.p3.x * 0.82;
     rgb *= (1.0 - vig);
+  }
+
+  // Cinema Scope 2.39:1 Letterbox Matte Bars
+  if (g.fx1.w > 0.01) {
+    let barH = 0.125 * g.fx1.w;
+    if (origUv.y < barH || origUv.y > (1.0 - barH)) {
+      rgb = vec3<f32>(0.015, 0.015, 0.015);
+    }
   }
 
   if (g.gammaGuide.w > 0.5) {
@@ -596,7 +769,7 @@ export class HybridCompositor {
 
     this.gradeUniformBuf = device.createBuffer({
       label: 'GradeUniforms',
-      size: 144, // 9 * vec4<f32> = 144 bytes
+      size: 176, // 11 * vec4<f32> = 176 bytes
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -1024,6 +1197,8 @@ export class HybridCompositor {
       grade.gain[0], grade.gain[1], grade.gain[2], 1 / Math.max(1, width),
       1 / Math.max(1, height), width, height, options?.splitCompare ? (options.splitPosition ?? 0.5) : 0.0,
       grade.curveStrength, 0, 0, 0,
+      grade.pixelate, grade.posterize, grade.glitch, grade.fisheye,
+      grade.halftone, grade.specialMode, grade.specialStrength, grade.letterbox,
     ]);
     device.queue.writeBuffer(this.gradeUniformBuf!, 0, gradeData);
 

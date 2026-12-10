@@ -15,24 +15,22 @@ export type TransitionType =
   | 'wipe-right'
   | 'blur-fade';
 
-export type EffectPresetId =
-  | 'vivid'
-  | 'cinematic'
-  | 'vhs'
-  | 'noir'
-  | 'warm'
-  | 'cool'
-  | 'glow'
-  | 'vintage'
-  | 'vignette'
-  | 'high-contrast'
-  | 'pastel'
-  | 'golden-hour'
-  | 'kodak-2383'
-  | 'fuji-eterna'
-  | 'teal-orange'
-  | 'bleach-bypass'
-  | 'cyberpunk';
+export type SpecialFxMode =
+  | 'none'
+  | 'thermal'
+  | 'nightvision'
+  | 'mirror'
+  | 'kaleidoscope'
+  | 'neon-edge'
+  | 'infrared'
+  | 'radial-zoom'
+  | 'tilt-shift'
+  | 'crt'
+  | 'xray'
+  | 'solarize'
+  | 'anamorphic';
+
+export type EffectPresetId = string;
 
 export type EasingType = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'spring';
 
@@ -148,6 +146,16 @@ export interface EffectProps {
   blur: number; // 0..20
   vignette: number; // 0..100
   grain: number; // 0..100
+  vhs?: number; // 0..100
+  glow?: number; // 0..100
+  pixelate?: number; // 0..100
+  posterize?: number; // 0..100
+  glitch?: number; // 0..100
+  fisheye?: number; // -100..100
+  halftone?: number; // 0..100
+  letterbox?: number; // 0..100
+  specialMode?: SpecialFxMode;
+  specialStrength?: number; // 0..100
   lift?: [number, number, number]; // -0.5..0.5 RGB
   gamma?: [number, number, number]; // -0.5..0.5 RGB
   gain?: [number, number, number]; // -0.5..0.5 RGB

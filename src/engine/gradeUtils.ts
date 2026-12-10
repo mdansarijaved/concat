@@ -1,7 +1,23 @@
-import { EffectProps, TimelineClip } from '../types/editor';
+import { EffectProps, SpecialFxMode, TimelineClip } from '../types/editor';
 import { clamp } from '../utils/timecode';
 import { evaluateClipEffectIntensity } from './keyframes';
 import { buildCombinedCurveLutRGBA, isIdentityCurves, ToneCurves } from './toneCurve';
+
+export const SPECIAL_FX_MODE_INDEX: Record<SpecialFxMode, number> = {
+  none: 0,
+  thermal: 1,
+  nightvision: 2,
+  mirror: 3,
+  kaleidoscope: 4,
+  'neon-edge': 5,
+  infrared: 6,
+  'radial-zoom': 7,
+  'tilt-shift': 8,
+  crt: 9,
+  xray: 10,
+  solarize: 11,
+  anamorphic: 12,
+};
 
 export interface AggregatedGrade {
   brightness: number;
@@ -20,6 +36,14 @@ export interface AggregatedGrade {
   grain: number;
   vhs: number;
   glow: number;
+  pixelate: number; // 0..1
+  posterize: number; // 0..1
+  glitch: number; // 0..1
+  fisheye: number; // -1..1
+  halftone: number; // 0..1
+  letterbox: number; // 0..1
+  specialMode: number; // 0..12
+  specialStrength: number; // 0..1
   lift: [number, number, number];
   gamma: [number, number, number];
   gain: [number, number, number];
@@ -51,6 +75,14 @@ export function aggregateEffectsAtTime(
     grain: 0,
     vhs: 0,
     glow: 0,
+    pixelate: 0,
+    posterize: 0,
+    glitch: 0,
+    fisheye: 0,
+    halftone: 0,
+    letterbox: 0,
+    specialMode: 0,
+    specialStrength: 0,
     lift: [0, 0, 0],
     gamma: [0, 0, 0],
     gain: [0, 0, 0],
@@ -80,8 +112,28 @@ export function aggregateEffectsAtTime(
     out.blur += fx.blur * k;
     out.vignette = Math.max(out.vignette, (fx.vignette / 100) * k);
     out.grain = Math.max(out.grain, (fx.grain / 100) * k);
-    if (fx.preset === 'vhs') out.vhs = Math.max(out.vhs, k);
-    if (fx.preset === 'glow') out.glow = Math.max(out.glow, k);
+
+    const vhsVal = fx.vhs !== undefined ? fx.vhs / 100 : fx.preset === 'vhs' ? 1 : 0;
+    const glowVal = fx.glow !== undefined ? fx.glow / 100 : fx.preset === 'glow' ? 1 : 0;
+    out.vhs = Math.max(out.vhs, vhsVal * k);
+    out.glow = Math.max(out.glow, glowVal * k);
+
+    out.pixelate = Math.max(out.pixelate, ((fx.pixelate ?? 0) / 100) * k);
+    out.posterize = Math.max(out.posterize, ((fx.posterize ?? 0) / 100) * k);
+    out.glitch = Math.max(out.glitch, ((fx.glitch ?? 0) / 100) * k);
+    out.fisheye += ((fx.fisheye ?? 0) / 100) * k;
+    out.halftone = Math.max(out.halftone, ((fx.halftone ?? 0) / 100) * k);
+    out.letterbox = Math.max(out.letterbox, ((fx.letterbox ?? 0) / 100) * k);
+
+    if (fx.specialMode && fx.specialMode !== 'none') {
+      const idx = SPECIAL_FX_MODE_INDEX[fx.specialMode] ?? 0;
+      const str = ((fx.specialStrength ?? 100) / 100) * k;
+      if (idx > 0 && str > 0.005) {
+        out.specialMode = idx;
+        out.specialStrength = clamp(str, 0, 1);
+      }
+    }
+
     if (fx.lift) {
       out.lift[0] += fx.lift[0] * k;
       out.lift[1] += fx.lift[1] * k;
@@ -103,6 +155,8 @@ export function aggregateEffectsAtTime(
     }
   }
 
+  out.fisheye = clamp(out.fisheye, -1, 1);
+
   if (activeCurves && activeCurveIntensity > 0.005) {
     out.curveLut = buildCombinedCurveLutRGBA(activeCurves);
     out.curveStrength = activeCurveIntensity;
@@ -112,8 +166,222 @@ export function aggregateEffectsAtTime(
   return out;
 }
 
-// CPU-side exact parity color grade used for Live Histogram, RGB Parade & Vectorscope!
-export function applyGradeToPixelBuffer(data: Uint8ClampedArray, g: AggregatedGrade) {
+function thermalPalette(t: number): [number, number, number] {
+  const x = clamp(t, 0, 1);
+  if (x < 0.25) {
+    const k = x / 0.25;
+    return [0.06 + k * 0.26, 0.02 + k * 0.04, 0.22 + k * 0.45];
+  }
+  if (x < 0.52) {
+    const k = (x - 0.25) / 0.27;
+    return [0.32 + k * 0.56, 0.06 + k * 0.08, 0.67 - k * 0.42];
+  }
+  if (x < 0.78) {
+    const k = (x - 0.52) / 0.26;
+    return [0.88 + k * 0.12, 0.14 + k * 0.64, 0.25 - k * 0.22];
+  }
+  const k = (x - 0.78) / 0.22;
+  return [1.0, 0.78 + k * 0.22, 0.03 + k * 0.94];
+}
+
+// CPU-side exact parity color grade + optical FX (powers Scopes & Live Look Thumbnails!)
+export function applyGradeToPixelBuffer(
+  data: Uint8ClampedArray,
+  g: AggregatedGrade,
+  width?: number,
+  height?: number
+) {
+  const hasSpatial = Boolean(width && height && width > 1 && height > 1);
+  const w = width || 0;
+  const h = height || 0;
+
+  // Step 1: Spatial UV warping & optical sampling when width/height are supplied
+  let src = data;
+  const needsWarp =
+    hasSpatial &&
+    (Math.abs(g.fisheye) > 0.01 ||
+      g.pixelate > 0.01 ||
+      g.glitch > 0.01 ||
+      g.chromatic > 0.01 ||
+      g.vhs > 0.01 ||
+      g.specialMode === 3 ||
+      g.specialMode === 4 ||
+      g.specialMode === 5 ||
+      g.specialMode === 7 ||
+      g.specialMode === 8 ||
+      g.specialMode === 9 ||
+      g.specialMode === 12);
+
+  if (needsWarp) {
+    src = new Uint8ClampedArray(data);
+    const sampleRGB = (u: number, v: number): [number, number, number] => {
+      const px = clamp(Math.round(clamp(u, 0, 1) * (w - 1)), 0, w - 1);
+      const py = clamp(Math.round(clamp(v, 0, 1) * (h - 1)), 0, h - 1);
+      const idx = (py * w + px) * 4;
+      return [src[idx], src[idx + 1], src[idx + 2]];
+    };
+
+    const mode = g.specialMode;
+    const ms = g.specialStrength;
+
+    for (let y = 0; y < h; y++) {
+      const ny = y / (h - 1);
+      // Glitch band horizontal offset
+      let glitchShift = 0;
+      if (g.glitch > 0.01) {
+        const band = Math.floor(ny * 22);
+        const rnd = Math.sin(band * 127.1 + 3.1) * 43758.5453;
+        const frac = rnd - Math.floor(rnd);
+        if (frac > 0.68) {
+          glitchShift = ((frac - 0.84) * 0.24) * g.glitch;
+        }
+      }
+
+      for (let x = 0; x < w; x++) {
+        let u = x / (w - 1);
+        let v = ny;
+
+        // Mirror Split (3) or Kaleidoscope (4)
+        if (mode === 3 && ms > 0.01) {
+          if (u > 0.5) u = 1 - u;
+        } else if (mode === 4 && ms > 0.01) {
+          u = Math.abs(u - 0.5) * 2;
+          v = Math.abs(v - 0.5) * 2;
+          if (u > 0.5) u = 1 - u;
+          if (v > 0.5) v = 1 - v;
+          u = clamp(u * 1.85, 0, 1);
+          v = clamp(v * 1.85, 0, 1);
+        }
+
+        // Fisheye / Barrel / CRT Curvature (9)
+        const warpAmount = g.fisheye + (mode === 9 ? 0.32 * ms : 0);
+        if (Math.abs(warpAmount) > 0.01) {
+          const dx = u - 0.5;
+          const dy = v - 0.5;
+          const r2 = dx * dx + dy * dy;
+          const k = 1 + warpAmount * 1.35 * r2;
+          u = 0.5 + dx * k;
+          v = 0.5 + dy * k;
+        }
+
+        // Pixelate / Mosaic
+        if (g.pixelate > 0.01) {
+          const cells = Math.max(10, Math.round(72 - g.pixelate * 56));
+          const cellsY = Math.max(6, Math.round(cells * (h / w)));
+          u = (Math.floor(u * cells) + 0.5) / cells;
+          v = (Math.floor(v * cellsY) + 0.5) / cellsY;
+        }
+
+        // Glitch + VHS wobble
+        u = clamp(u + glitchShift, 0, 1);
+        if (g.vhs > 0.01) {
+          u = clamp(u + Math.sin(v * 38) * 0.004 * g.vhs, 0, 1);
+        }
+
+        const outIdx = (y * w + x) * 4;
+
+        // Out-of-bounds CRT black border
+        if (mode === 9 && (u < 0.01 || u > 0.99 || v < 0.01 || v > 0.99)) {
+          data[outIdx] = 6;
+          data[outIdx + 1] = 6;
+          data[outIdx + 2] = 6;
+          continue;
+        }
+
+        // Radial Zoom Blur (7)
+        if (mode === 7 && ms > 0.01) {
+          let rr = 0;
+          let gg = 0;
+          let bb = 0;
+          const dirU = (u - 0.5) * 0.09 * ms;
+          const dirV = (v - 0.5) * 0.09 * ms;
+          for (let s = 0; s < 5; s++) {
+            const f = s / 4;
+            const [sr, sg, sb] = sampleRGB(u - dirU * f, v - dirV * f);
+            rr += sr;
+            gg += sg;
+            bb += sb;
+          }
+          data[outIdx] = rr / 5;
+          data[outIdx + 1] = gg / 5;
+          data[outIdx + 2] = bb / 5;
+          continue;
+        }
+
+        // Tilt-Shift Miniature vertical blur (8)
+        if (mode === 8 && ms > 0.01) {
+          const focusDist = Math.abs(v - 0.52);
+          if (focusDist > 0.16) {
+            const rad = clamp((focusDist - 0.16) * 0.06 * ms, 0, 0.04);
+            const [r0, g0, b0] = sampleRGB(u, v);
+            const [r1, g1, b1] = sampleRGB(u + rad, v);
+            const [r2, g2, b2] = sampleRGB(u - rad, v);
+            const [r3, g3, b3] = sampleRGB(u, v + rad);
+            const [r4, g4, b4] = sampleRGB(u, v - rad);
+            data[outIdx] = (r0 + r1 + r2 + r3 + r4) / 5;
+            data[outIdx + 1] = (g0 + g1 + g2 + g3 + g4) / 5;
+            data[outIdx + 2] = (b0 + b1 + b2 + b3 + b4) / 5;
+            continue;
+          }
+        }
+
+        // Neon Edge Outline Sobel (5)
+        if (mode === 5 && ms > 0.01) {
+          const du = 1 / w;
+          const dv = 1 / h;
+          const lum = (cu: number, cv: number) => {
+            const [sr, sg, sb] = sampleRGB(cu, cv);
+            return (0.2126 * sr + 0.7152 * sg + 0.0722 * sb) / 255;
+          };
+          const gx = lum(u + du, v) - lum(u - du, v);
+          const gy = lum(u, v + dv) - lum(u, v - dv);
+          const edge = clamp(Math.hypot(gx, gy) * 6.5, 0, 1);
+          const [br, bg, bb] = sampleRGB(u, v);
+          const er = edge * (0.2 + 0.8 * u) * 255;
+          const eg = edge * (0.85 - 0.45 * u) * 255;
+          const eb = edge * 255;
+          data[outIdx] = clamp(br * (1 - 0.78 * ms) + er * ms, 0, 255);
+          data[outIdx + 1] = clamp(bg * (1 - 0.78 * ms) + eg * ms, 0, 255);
+          data[outIdx + 2] = clamp(bb * (1 - 0.78 * ms) + eb * ms, 0, 255);
+          continue;
+        }
+
+        // Chromatic / Glitch RGB split
+        const ca = g.chromatic * 0.012 + g.vhs * 0.006 + g.glitch * 0.016;
+        if (ca > 0.0005) {
+          const du = (u - 0.5) * ca + g.glitch * 0.01;
+          const [r] = sampleRGB(u + du, v);
+          const [, gr] = sampleRGB(u, v);
+          const [, , b] = sampleRGB(u - du, v);
+          data[outIdx] = r;
+          data[outIdx + 1] = gr;
+          data[outIdx + 2] = b;
+        } else {
+          const [r, gr, b] = sampleRGB(u, v);
+          data[outIdx] = r;
+          data[outIdx + 1] = gr;
+          data[outIdx + 2] = b;
+        }
+
+        // Anamorphic Horizontal Flare Streak (12)
+        if (mode === 12 && ms > 0.01) {
+          let streak = 0;
+          for (let s = -3; s <= 3; s++) {
+            const [sr, sg, sb] = sampleRGB(u + s * 0.025, v);
+            const lum = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb) / 255;
+            if (lum > 0.62) streak += (lum - 0.62) * 0.45;
+          }
+          if (streak > 0) {
+            data[outIdx] = clamp(data[outIdx] + streak * 70 * ms, 0, 255);
+            data[outIdx + 1] = clamp(data[outIdx + 1] + streak * 175 * ms, 0, 255);
+            data[outIdx + 2] = clamp(data[outIdx + 2] + streak * 255 * ms, 0, 255);
+          }
+        }
+      }
+    }
+  }
+
+  // Step 2: Per-pixel Pro Color Grading + Tonal Creative FX
   const expMul = Math.pow(2, g.exposure * 1.25);
   const brightAdd = g.brightness * 0.45;
   const contrastMul = 1 + g.contrast * 0.95;
@@ -126,6 +394,8 @@ export function applyGradeToPixelBuffer(data: Uint8ClampedArray, g: AggregatedGr
   const hasCurve = g.curveStrength > 0.005;
   const lut = g.curveLut;
   const cs = g.curveStrength;
+  const mode = g.specialMode;
+  const ms = g.specialStrength;
 
   for (let i = 0; i < data.length; i += 4) {
     let r = (data[i] / 255) * expMul + brightAdd;
@@ -187,6 +457,111 @@ export function applyGradeToPixelBuffer(data: Uint8ClampedArray, g: AggregatedGr
       r = r + (cr - r) * cs;
       gr = gr + (cg - gr) * cs;
       b = b + (cb - b) * cs;
+    }
+
+    // Special Tonal Modes (Thermal, Night Vision, Infrared, X-Ray, Solarize)
+    if (mode === 1 && ms > 0.01) {
+      const lum = clamp(0.2126 * r + 0.7152 * gr + 0.0722 * b, 0, 1);
+      const [tr, tg, tb] = thermalPalette(lum);
+      r = r + (tr - r) * ms;
+      gr = gr + (tg - gr) * ms;
+      b = b + (tb - b) * ms;
+    } else if (mode === 2 && ms > 0.01) {
+      const lum = clamp((0.2126 * r + 0.7152 * gr + 0.0722 * b) * 1.28, 0, 1);
+      const nr = lum * 0.14;
+      const ng = Math.pow(lum, 0.8) * 1.05;
+      const nb = lum * 0.24;
+      r = r + (nr - r) * ms;
+      gr = gr + (ng - gr) * ms;
+      b = b + (nb - b) * ms;
+    } else if (mode === 6 && ms > 0.01) {
+      // Kodak Aerochrome Infrared
+      const irR = clamp(gr * 1.25 + r * 0.15, 0, 1);
+      const irG = clamp(b * 0.85 + r * 0.22, 0, 1);
+      const irB = clamp(b * 0.72 + gr * 0.15, 0, 1);
+      r = r + (irR - r) * ms;
+      gr = gr + (irG - gr) * ms;
+      b = b + (irB - b) * ms;
+    } else if (mode === 10 && ms > 0.01) {
+      // X-Ray Negative
+      const lum = clamp(1 - (0.2126 * r + 0.7152 * gr + 0.0722 * b), 0, 1);
+      const xr = Math.pow(lum, 1.25) * 0.52;
+      const xg = Math.pow(lum, 0.95) * 0.92;
+      const xb = Math.pow(lum, 0.82) * 1.08;
+      r = r + (xr - r) * ms;
+      gr = gr + (xg - gr) * ms;
+      b = b + (xb - b) * ms;
+    } else if (mode === 11 && ms > 0.01) {
+      // Sabattier Solarize
+      const sr = r > 0.5 ? (1 - r) * 2 : r * 2;
+      const sg = gr > 0.5 ? (1 - gr) * 2 : gr * 2;
+      const sb = b > 0.5 ? (1 - b) * 2 : b * 2;
+      r = r + (sr - r) * ms;
+      gr = gr + (sg - gr) * ms;
+      b = b + (sb - b) * ms;
+    }
+
+    // Posterize (Graphic Novel / Pop Art banding)
+    if (g.posterize > 0.01) {
+      const levels = Math.max(2, Math.round(14 - g.posterize * 10.5));
+      r = Math.round(clamp(r, 0, 1) * levels) / levels;
+      gr = Math.round(clamp(gr, 0, 1) * levels) / levels;
+      b = Math.round(clamp(b, 0, 1) * levels) / levels;
+    }
+
+    // Soft Highlight Bloom (approximated cleanly on CPU thumbnails)
+    if (g.glow > 0.01) {
+      const lum = 0.2126 * r + 0.7152 * gr + 0.0722 * b;
+      const hi = clamp((lum - 0.45) / 0.55, 0, 1) * g.glow * 0.42;
+      r = 1 - (1 - clamp(r, 0, 1)) * (1 - hi);
+      gr = 1 - (1 - clamp(gr, 0, 1)) * (1 - hi);
+      b = 1 - (1 - clamp(b, 0, 1)) * (1 - hi);
+    }
+
+    // Spatial Finishing Overlays (Halftone, VHS/CRT Scanlines, Vignette, Cinema Scope 2.39:1)
+    if (hasSpatial) {
+      const pIdx = i >> 2;
+      const px = pIdx % w;
+      const py = (pIdx - px) / w;
+      const u = px / (w - 1);
+      const v = py / (h - 1);
+
+      if (g.halftone > 0.01) {
+        const lum = clamp(0.2126 * r + 0.7152 * gr + 0.0722 * b, 0, 1);
+        const dot = (Math.sin(px * 1.45) * Math.sin(py * 1.45)) * 0.5 + 0.5;
+        const ink = lum > dot * 0.92 ? 1.05 : 0.16;
+        const mixK = g.halftone * 0.82;
+        r = r * (1 - mixK) + r * ink * mixK;
+        gr = gr * (1 - mixK) + gr * ink * mixK;
+        b = b * (1 - mixK) + b * ink * mixK;
+      }
+
+      if (g.vhs > 0.01 || mode === 2 || mode === 9) {
+        const scanAmt = Math.max(g.vhs * 0.22, mode === 2 ? 0.18 * ms : 0, mode === 9 ? 0.24 * ms : 0);
+        if (py % 2 === 0) {
+          const dim = 1 - scanAmt;
+          r *= dim;
+          gr *= dim;
+          b *= dim;
+        }
+      }
+
+      if (g.vignette > 0.01) {
+        const d = Math.hypot(u - 0.5, v - 0.5);
+        const vig = clamp((d - 0.3) / 0.55, 0, 1) * g.vignette * 0.82;
+        r *= 1 - vig;
+        gr *= 1 - vig;
+        b *= 1 - vig;
+      }
+
+      if (g.letterbox > 0.01) {
+        const barH = 0.125 * g.letterbox;
+        if (v < barH || v > 1 - barH) {
+          r = 0.02;
+          gr = 0.02;
+          b = 0.02;
+        }
+      }
     }
 
     data[i] = clamp(Math.round(r * 255), 0, 255);

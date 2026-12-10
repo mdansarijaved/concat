@@ -120,6 +120,8 @@ uniform vec4 u_gammaGuide; // gamma.rgb, safeGuides
 uniform vec4 u_gainInvW; // gain.rgb, invW
 uniform vec4 u_texelInfo; // invH, width, height, splitCompare
 uniform float u_curveStrength;
+uniform vec4 u_fx0; // pixelate, posterize, glitch, fisheye
+uniform vec4 u_fx1; // halftone, specialMode, specialStrength, letterbox
 
 in vec2 v_uv;
 out vec4 fragColor;
@@ -130,20 +132,83 @@ float hash12(vec2 p, float t) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
+vec3 thermalColor(float t) {
+  float x = clamp(t, 0.0, 1.0);
+  if (x < 0.25) {
+    float k = x / 0.25;
+    return vec3(0.06 + k * 0.26, 0.02 + k * 0.04, 0.22 + k * 0.45);
+  }
+  if (x < 0.52) {
+    float k = (x - 0.25) / 0.27;
+    return vec3(0.32 + k * 0.56, 0.06 + k * 0.08, 0.67 - k * 0.42);
+  }
+  if (x < 0.78) {
+    float k = (x - 0.52) / 0.26;
+    return vec3(0.88 + k * 0.12, 0.14 + k * 0.64, 0.25 - k * 0.22);
+  }
+  float k = (x - 0.78) / 0.22;
+  return vec3(1.0, 0.78 + k * 0.22, 0.03 + k * 0.94);
+}
+
 void main() {
   vec2 uv = v_uv;
+  vec2 origUv = v_uv;
   vec2 texel = vec2(u_gainInvW.w, u_texelInfo.x);
   float timeSec = u_liftTime.w;
   float splitX = u_texelInfo.w; // > 0 means A|B split compare at x = splitX
+  int mode = int(floor(u_fx1.y + 0.5));
+  float ms = u_fx1.z;
 
   // Ungraded original on the left side when A|B split compare is enabled
-  if (splitX > 0.01 && uv.x < splitX) {
-    vec3 raw = texture(u_scene, uv).rgb;
-    if (abs(uv.x - splitX) < texel.x * 1.6) {
+  if (splitX > 0.01 && origUv.x < splitX) {
+    vec3 raw = texture(u_scene, origUv).rgb;
+    if (abs(origUv.x - splitX) < texel.x * 1.6) {
       raw = vec3(0.95, 0.95, 0.95);
     }
     fragColor = vec4(raw, 1.0);
     return;
+  }
+
+  // Mirror Split (3) & Kaleidoscope (4)
+  if (mode == 3 && ms > 0.01) {
+    if (uv.x > 0.5) uv.x = 1.0 - uv.x;
+  } else if (mode == 4 && ms > 0.01) {
+    float ku = abs(uv.x - 0.5) * 2.0;
+    float kv = abs(uv.y - 0.5) * 2.0;
+    if (ku > 0.5) ku = 1.0 - ku;
+    if (kv > 0.5) kv = 1.0 - kv;
+    uv = clamp(vec2(ku * 1.85, kv * 1.85), vec2(0.0), vec2(1.0));
+  }
+
+  // Fisheye / Barrel / Pincushion / CRT Curvature (9)
+  float warpAmt = u_fx0.w + (mode == 9 ? 0.32 * ms : 0.0);
+  if (abs(warpAmt) > 0.01) {
+    vec2 dv = uv - vec2(0.5);
+    float r2 = dot(dv, dv);
+    uv = vec2(0.5) + dv * (1.0 + warpAmt * 1.35 * r2);
+  }
+  if (mode == 9 && (uv.x < 0.01 || uv.x > 0.99 || uv.y < 0.01 || uv.y > 0.99)) {
+    fragColor = vec4(0.02, 0.02, 0.02, 1.0);
+    return;
+  }
+  uv = clamp(uv, vec2(0.0), vec2(1.0));
+
+  // Pixelate / Mosaic
+  if (u_fx0.x > 0.01) {
+    float aspect = u_texelInfo.y / max(1.0, u_texelInfo.z);
+    float cellsX = max(14.0, 140.0 - u_fx0.x * 116.0);
+    float cellsY = max(8.0, cellsX / max(0.35, aspect));
+    uv = vec2((floor(uv.x * cellsX) + 0.5) / cellsX, (floor(uv.y * cellsY) + 0.5) / cellsY);
+  }
+
+  // Digital Glitch Slice Tearing
+  if (u_fx0.z > 0.01) {
+    float sliceY = floor(uv.y * 26.0);
+    float tick = floor(timeSec * 12.0);
+    float rnd = fract(sin(sliceY * 127.1 + tick * 31.7) * 43758.5453);
+    if (rnd > 0.78 - u_fx0.z * 0.22) {
+      uv.x = clamp(uv.x + (rnd - 0.86) * 0.24 * u_fx0.z, 0.0, 1.0);
+    }
   }
 
   // VHS subtle horizontal tracking wobble
@@ -152,17 +217,59 @@ void main() {
     uv.x = clamp(uv.x + wobble, 0.0, 1.0);
   }
 
-  // Chromatic aberration + VHS RGB split
-  float ca = (u_p2.z * 0.006) + (u_p3.z * 0.0035);
+  // Chromatic aberration + VHS/Glitch RGB split
+  float ca = (u_p2.z * 0.006) + (u_p3.z * 0.0035) + (u_fx0.z * 0.014);
   vec3 rgb;
   if (ca > 0.0002) {
-    vec2 dir = (uv - vec2(0.5)) * ca;
+    vec2 dir = (uv - vec2(0.5)) * ca + vec2(u_fx0.z * 0.006, 0.0);
     float r = texture(u_scene, clamp(uv + dir, vec2(0.0), vec2(1.0))).r;
     float g = texture(u_scene, uv).g;
     float b = texture(u_scene, clamp(uv - dir, vec2(0.0), vec2(1.0))).b;
     rgb = vec3(r, g, b);
   } else {
     rgb = texture(u_scene, uv).rgb;
+  }
+
+  if (mode == 7 && ms > 0.01) {
+    vec2 rDir = (uv - vec2(0.5)) * 0.075 * ms;
+    vec3 rAcc = rgb;
+    rAcc += texture(u_scene, clamp(uv - rDir * 0.25, vec2(0.0), vec2(1.0))).rgb;
+    rAcc += texture(u_scene, clamp(uv - rDir * 0.5, vec2(0.0), vec2(1.0))).rgb;
+    rAcc += texture(u_scene, clamp(uv - rDir * 0.75, vec2(0.0), vec2(1.0))).rgb;
+    rAcc += texture(u_scene, clamp(uv - rDir, vec2(0.0), vec2(1.0))).rgb;
+    rgb = rAcc * 0.2;
+  }
+
+  if (mode == 8 && ms > 0.01) {
+    float fDist = abs(origUv.y - 0.52);
+    if (fDist > 0.16) {
+      vec2 ts = texel * clamp((fDist - 0.16) * 24.0 * ms, 0.0, 12.0);
+      vec3 tAcc = rgb * 0.24;
+      tAcc += texture(u_scene, clamp(uv + vec2( ts.x, 0.0), vec2(0.0), vec2(1.0))).rgb * 0.19;
+      tAcc += texture(u_scene, clamp(uv + vec2(-ts.x, 0.0), vec2(0.0), vec2(1.0))).rgb * 0.19;
+      tAcc += texture(u_scene, clamp(uv + vec2(0.0,  ts.y), vec2(0.0), vec2(1.0))).rgb * 0.19;
+      tAcc += texture(u_scene, clamp(uv + vec2(0.0, -ts.y), vec2(0.0), vec2(1.0))).rgb * 0.19;
+      rgb = tAcc;
+    }
+  }
+
+  if (mode == 12 && ms > 0.01) {
+    float streak = 0.0;
+    for (int s = -3; s <= 3; s++) {
+      vec3 sc = texture(u_scene, clamp(uv + vec2(float(s) * 0.022, 0.0), vec2(0.0), vec2(1.0))).rgb;
+      streak += max(0.0, dot(sc, vec3(0.2126, 0.7152, 0.0722)) - 0.62) * 0.42;
+    }
+    rgb += vec3(0.26, 0.68, 1.0) * streak * ms;
+  }
+
+  if (mode == 5 && ms > 0.01) {
+    float eL = dot(texture(u_scene, clamp(uv - vec2(texel.x * 2.0, 0.0), vec2(0.0), vec2(1.0))).rgb, vec3(0.2126, 0.7152, 0.0722));
+    float eR = dot(texture(u_scene, clamp(uv + vec2(texel.x * 2.0, 0.0), vec2(0.0), vec2(1.0))).rgb, vec3(0.2126, 0.7152, 0.0722));
+    float eU = dot(texture(u_scene, clamp(uv - vec2(0.0, texel.y * 2.0), vec2(0.0), vec2(1.0))).rgb, vec3(0.2126, 0.7152, 0.0722));
+    float eD = dot(texture(u_scene, clamp(uv + vec2(0.0, texel.y * 2.0), vec2(0.0), vec2(1.0))).rgb, vec3(0.2126, 0.7152, 0.0722));
+    float edge = clamp(length(vec2(eR - eL, eD - eU)) * 6.5, 0.0, 1.0);
+    vec3 neonCol = vec3(0.2 + 0.8 * origUv.x, 0.88 - 0.42 * origUv.x, 1.0) * edge;
+    rgb = rgb * (1.0 - 0.82 * ms) + neonCol * ms;
   }
 
   // Blur pass
@@ -257,13 +364,48 @@ void main() {
     rgb = mix(rgb, vec3(cr, cg, cb), u_curveStrength);
   }
 
-  // VHS scanlines & rolling bar
-  if (u_p3.z > 0.01) {
+  // Special Creative Modes
+  if (mode == 1 && ms > 0.01) {
+    float tLum = clamp(dot(rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    rgb = mix(rgb, thermalColor(tLum), ms);
+  } else if (mode == 2 && ms > 0.01) {
+    float nLum = clamp(dot(rgb, vec3(0.2126, 0.7152, 0.0722)) * 1.28, 0.0, 1.0);
+    rgb = mix(rgb, vec3(nLum * 0.14, pow(max(nLum, 0.0001), 0.8) * 1.05, nLum * 0.24), ms);
+  } else if (mode == 6 && ms > 0.01) {
+    vec3 ir = vec3(clamp(rgb.g * 1.25 + rgb.r * 0.15, 0.0, 1.0), clamp(rgb.b * 0.85 + rgb.r * 0.22, 0.0, 1.0), clamp(rgb.b * 0.72 + rgb.g * 0.15, 0.0, 1.0));
+    rgb = mix(rgb, ir, ms);
+  } else if (mode == 10 && ms > 0.01) {
+    float xLum = clamp(1.0 - dot(rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    rgb = mix(rgb, vec3(pow(max(xLum, 0.0001), 1.25) * 0.52, pow(max(xLum, 0.0001), 0.95) * 0.92, pow(max(xLum, 0.0001), 0.82) * 1.08), ms);
+  } else if (mode == 11 && ms > 0.01) {
+    vec3 sol = vec3(rgb.r > 0.5 ? (1.0 - rgb.r) * 2.0 : rgb.r * 2.0, rgb.g > 0.5 ? (1.0 - rgb.g) * 2.0 : rgb.g * 2.0, rgb.b > 0.5 ? (1.0 - rgb.b) * 2.0 : rgb.b * 2.0);
+    rgb = mix(rgb, sol, ms);
+  }
+
+  // Posterize
+  if (u_fx0.y > 0.01) {
+    float levels = max(2.0, floor(14.5 - u_fx0.y * 10.5));
+    rgb = floor(clamp(rgb, vec3(0.0), vec3(1.0)) * levels + 0.5) / levels;
+  }
+
+  // Halftone Dot Screen
+  if (u_fx1.x > 0.01) {
+    float hLum = clamp(dot(rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    float dotPat = (sin(gl_FragCoord.x * 0.9) * sin(gl_FragCoord.y * 0.9)) * 0.5 + 0.5;
+    float ink = hLum > dotPat * 0.92 ? 1.06 : 0.16;
+    rgb = mix(rgb, rgb * ink, u_fx1.x * 0.82);
+  }
+
+  // Scanlines (VHS / Night Vision / CRT)
+  float scanStrength = max(u_p3.z, max(mode == 2 ? 0.85 * ms : 0.0, mode == 9 ? 1.0 * ms : 0.0));
+  if (scanStrength > 0.01) {
     float scan = sin(gl_FragCoord.y * 1.65) * 0.5 + 0.5;
-    rgb *= 1.0 - (0.16 * u_p3.z * scan);
-    float trackY = fract(timeSec * 0.18);
-    float trackBar = exp(-abs(uv.y - trackY) * 45.0) * 0.1 * u_p3.z;
-    rgb += vec3(trackBar);
+    rgb *= 1.0 - (0.18 * scanStrength * scan);
+    if (u_p3.z > 0.01) {
+      float trackY = fract(timeSec * 0.18);
+      float trackBar = exp(-abs(origUv.y - trackY) * 45.0) * 0.1 * u_p3.z;
+      rgb += vec3(trackBar);
+    }
   }
 
   // Procedural GPU Film Grain
@@ -274,9 +416,17 @@ void main() {
 
   // Smooth Radial Vignette
   if (u_p3.x > 0.01) {
-    float d = distance(uv, vec2(0.5));
+    float d = distance(origUv, vec2(0.5));
     float vig = smoothstep(0.32, 0.88, d) * u_p3.x * 0.82;
     rgb *= (1.0 - vig);
+  }
+
+  // Cinema Scope 2.39:1 Letterbox Matte Bars
+  if (u_fx1.w > 0.01) {
+    float barH = 0.125 * u_fx1.w;
+    if (origUv.y < barH || origUv.y > 1.0 - barH) {
+      rgb = vec3(0.015);
+    }
   }
 
   // Optional Title Safe Guides
@@ -735,6 +885,8 @@ export class WebGL2Compositor {
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_gammaGuide'), grade.gamma[0], grade.gamma[1], grade.gamma[2], options?.safeGuides ? 1 : 0);
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_gainInvW'), grade.gain[0], grade.gain[1], grade.gain[2], 1 / Math.max(1, width));
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_texelInfo'), 1 / Math.max(1, height), width, height, options?.splitCompare ? (options.splitPosition ?? 0.5) : 0.0);
+    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_fx0'), grade.pixelate, grade.posterize, grade.glitch, grade.fisheye);
+    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_fx1'), grade.halftone, grade.specialMode, grade.specialStrength, grade.letterbox);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
     // PASS 3: Crisp GPU-Cached Text Overlays on Top
