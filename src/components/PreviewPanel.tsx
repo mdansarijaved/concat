@@ -26,6 +26,7 @@ import {
 import { createEffectFromPreset, EFFECT_PRESETS } from '../data/initialProject';
 import { evaluateClipTransform } from '../engine/keyframes';
 import { playbackClock } from '../engine/playbackClock';
+import { StereoBroadcastMeter } from './StereoBroadcastMeter';
 import { HybridCompositor } from '../engine/webgpuCompositor';
 import { audioEngine } from '../utils/audioEngine';
 import { mediaCache } from '../utils/mediaLoader';
@@ -1083,6 +1084,8 @@ export function PreviewPanel({
         </div>
 
         <div className="preview-right-controls">
+          <StereoBroadcastMeter isPlaying={isPlaying} />
+
           <div style={{ position: 'relative' }}>
             <button
               className="compact-select-btn"

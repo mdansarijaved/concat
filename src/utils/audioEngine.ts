@@ -10,8 +10,11 @@ interface ActiveAudioNode {
 class TimelineAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private analyser: AnalyserNode | null = null;
-  private timeData: Uint8Array<ArrayBuffer> | null = null;
+  private splitter: ChannelSplitterNode | null = null;
+  private analyserL: AnalyserNode | null = null;
+  private analyserR: AnalyserNode | null = null;
+  private timeDataL: Uint8Array<ArrayBuffer> | null = null;
+  private timeDataR: Uint8Array<ArrayBuffer> | null = null;
   private activeNodes = new Map<string, ActiveAudioNode>();
   private synthOsc: OscillatorNode | null = null;
   private synthGain: GainNode | null = null;
@@ -30,12 +33,18 @@ class TimelineAudioEngine {
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.isMuted ? 0 : 0.85;
 
-      this.analyser = this.ctx.createAnalyser();
-      this.analyser.fftSize = 256;
-      this.timeData = new Uint8Array(this.analyser.fftSize);
+      this.splitter = this.ctx.createChannelSplitter(2);
+      this.analyserL = this.ctx.createAnalyser();
+      this.analyserR = this.ctx.createAnalyser();
+      this.analyserL.fftSize = 256;
+      this.analyserR.fftSize = 256;
+      this.timeDataL = new Uint8Array(this.analyserL.fftSize);
+      this.timeDataR = new Uint8Array(this.analyserR.fftSize);
 
-      this.masterGain.connect(this.analyser);
-      this.analyser.connect(this.ctx.destination);
+      this.masterGain.connect(this.ctx.destination);
+      this.masterGain.connect(this.splitter);
+      this.splitter.connect(this.analyserL, 0);
+      this.splitter.connect(this.analyserR, 1);
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -230,27 +239,52 @@ class TimelineAudioEngine {
     }
   }
 
-  getMeterLevels(): { left: number; right: number } {
-    if (this.isMuted) return { left: 0, right: 0 };
+  getMasterMuted(): boolean {
+    return this.isMuted;
+  }
 
-    let rms = 0;
-    if (this.analyser && this.timeData && this.activeNodes.size > 0) {
-      this.analyser.getByteTimeDomainData(this.timeData);
-      let sum = 0;
-      for (let i = 0; i < this.timeData.length; i++) {
-        const v = (this.timeData[i] - 128) / 128;
-        sum += v * v;
+  getMeterLevels(): { left: number; right: number; peakDb: number } {
+    if (this.isMuted) return { left: 0, right: 0, peakDb: -Infinity };
+
+    let leftRms = 0;
+    let rightRms = 0;
+    let maxPeak = 0;
+
+    if (
+      this.analyserL &&
+      this.analyserR &&
+      this.timeDataL &&
+      this.timeDataR &&
+      this.activeNodes.size > 0
+    ) {
+      this.analyserL.getByteTimeDomainData(this.timeDataL);
+      this.analyserR.getByteTimeDomainData(this.timeDataR);
+      let sumL = 0;
+      let sumR = 0;
+      for (let i = 0; i < this.timeDataL.length; i++) {
+        const vl = (this.timeDataL[i] - 128) / 128;
+        const vr = (this.timeDataR[i] - 128) / 128;
+        sumL += vl * vl;
+        sumR += vr * vr;
+        const al = Math.abs(vl);
+        const ar = Math.abs(vr);
+        if (al > maxPeak) maxPeak = al;
+        if (ar > maxPeak) maxPeak = ar;
       }
-      rms = Math.min(1, Math.sqrt(sum / this.timeData.length) * 3.4);
+      leftRms = Math.min(1, Math.sqrt(sumL / this.timeDataL.length) * 3.1);
+      rightRms = Math.min(1, Math.sqrt(sumR / this.timeDataR.length) * 3.1);
     }
 
-    const combined = Math.max(rms, this.demoLevel);
-    if (combined <= 0.005) return { left: 0, right: 0 };
-    const jitter = Math.sin(performance.now() * 0.017) * 0.04;
-    return {
-      left: clamp(combined + jitter, 0, 1),
-      right: clamp(combined - jitter * 0.8, 0, 1),
-    };
+    const demoL = this.demoLevel > 0.005 ? clamp(this.demoLevel + Math.sin(performance.now() * 0.017) * 0.04, 0, 1) : 0;
+    const demoR = this.demoLevel > 0.005 ? clamp(this.demoLevel - Math.sin(performance.now() * 0.017) * 0.032, 0, 1) : 0;
+
+    const left = Math.max(leftRms, demoL);
+    const right = Math.max(rightRms, demoR);
+    const linPeak = Math.max(maxPeak, left * 0.92, right * 0.92);
+    const peakDb = linPeak > 0.0008 ? 20 * Math.log10(linPeak) : -Infinity;
+
+    if (left <= 0.004 && right <= 0.004) return { left: 0, right: 0, peakDb: -Infinity };
+    return { left, right, peakDb };
   }
 
   // Create a live MediaStream audio track for Export MediaRecorder muxing!

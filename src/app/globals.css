@@ -1255,6 +1255,25 @@ button:disabled {
   min-width: 0;
 }
 
+.vu-meter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: #181818;
+  border: 1px solid #282828;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.vu-meter-pill:hover {
+  border-color: #3c3c3c;
+  background: #1f1f1f;
+}
+
 .compact-select-btn {
   display: inline-flex;
   align-items: center;
