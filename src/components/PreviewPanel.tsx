@@ -909,8 +909,13 @@ export function PreviewPanel({
         {/* Right On-Canvas Transform + A|B Grade Compare + Guides Toggle */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           <button
-            className={`gpu-pill-btn ${showTransformGizmo ? 'ab-active' : ''}`}
-            style={{ padding: '0 6px' }}
+            className="gpu-pill-btn"
+            style={{
+              padding: '0 6px',
+              color: showTransformGizmo ? '#38bdf8' : undefined,
+              borderColor: showTransformGizmo ? 'rgba(56, 189, 248, 0.4)' : undefined,
+              background: showTransformGizmo ? 'rgba(14, 165, 233, 0.12)' : undefined,
+            }}
             title="Toggle On-Canvas Video Transform Handles"
             onClick={() => setShowTransformGizmo((v) => !v)}
           >
@@ -1139,7 +1144,11 @@ export function PreviewPanel({
                   onMouseDown={(e) => startResizeVideo(e, sx, sy)}
                 />
               ))}
-              <div ref={videoBadgeRef} className="transform-badge-pill" style={{ bottom: 6 }}>
+              <div
+                ref={videoBadgeRef}
+                className="transform-badge-pill"
+                style={{ top: 'auto', bottom: 8 }}
+              >
                 100% · 0°
               </div>
             </div>
