@@ -1,0 +1,151 @@
+export type MediaKind = 'video' | 'audio' | 'image';
+export type MediaSubCategory = 'all' | 'video' | 'audio' | 'images' | 'speech' | 'processed';
+export type LeftTabId = 'media' | 'text' | 'transitions' | 'effects' | 'filters' | 'templates';
+
+export type TrackType = 'text' | 'effect' | 'video' | 'audio';
+
+export type TransitionType =
+  | 'none'
+  | 'cross-dissolve'
+  | 'dip-black'
+  | 'slide-left'
+  | 'zoom-in'
+  | 'wipe-right'
+  | 'blur-fade';
+
+export type EffectPresetId =
+  | 'vivid'
+  | 'cinematic'
+  | 'vhs'
+  | 'noir'
+  | 'warm'
+  | 'cool'
+  | 'glow'
+  | 'vintage'
+  | 'vignette'
+  | 'high-contrast'
+  | 'pastel'
+  | 'golden-hour';
+
+export interface MediaItem {
+  id: string;
+  name: string;
+  kind: MediaKind;
+  subCategory: Exclude<MediaSubCategory, 'all'>;
+  duration: number;
+  url: string;
+  thumbnailUrl?: string;
+  filmstripFrames?: string[];
+  width?: number;
+  height?: number;
+  waveform?: number[];
+  isDemoStillVideo?: boolean;
+  demoMotion?: 'talking' | 'pan-right' | 'zoom-in' | 'drift' | 'shimmer';
+  createdAt: number;
+}
+
+export interface TextStyle {
+  fontFamily: string;
+  fontWeight: number;
+  fontSize: number; // percentage of canvas height, e.g. 6.6
+  italic: boolean;
+  color: string; // #ffffff
+  opacity: number; // 0 - 100
+  dropShadow: boolean;
+  background: boolean;
+  backgroundColor: string; // #000000
+  backgroundOpacity: number; // 0 - 100
+  align: 'left' | 'center' | 'right';
+  letterSpacing: number;
+  lineHeight: number;
+}
+
+export interface TransformProps {
+  x: number; // normalized offset from center (-0.5..0.5)
+  y: number; // normalized offset from center (-0.5..0.5)
+  scale: number; // percentage (10..300), e.g. 69
+  rotation: number; // degrees (-180..180)
+  opacity: number; // 0..100
+  flipH?: boolean;
+  flipV?: boolean;
+}
+
+export interface EffectProps {
+  preset: EffectPresetId;
+  label: string;
+  intensity: number; // 0..100
+  brightness: number; // -100..100
+  contrast: number; // -100..100
+  saturation: number; // -100..100
+  exposure: number; // -100..100
+  temperature: number; // -100..100
+  blur: number; // 0..20
+  vignette: number; // 0..100
+  grain: number; // 0..100
+}
+
+export interface AudioProps {
+  volume: number; // 0..200
+  fadeIn: number; // seconds
+  fadeOut: number; // seconds
+  muted: boolean;
+  speed: number; // 0.25..4
+  noiseReduction?: boolean;
+}
+
+export interface ClipTransition {
+  type: TransitionType;
+  duration: number;
+}
+
+export interface TimelineClip {
+  id: string;
+  trackId: string;
+  type: TrackType;
+  name: string;
+  mediaId?: string;
+  startTime: number;
+  duration: number;
+  trimStart: number;
+  sourceDuration: number;
+  disabled?: boolean;
+  text?: string;
+  textStyle?: TextStyle;
+  transform?: TransformProps;
+  effect?: EffectProps;
+  audio?: AudioProps;
+  transitionIn?: ClipTransition;
+  transitionOut?: ClipTransition;
+}
+
+export interface Track {
+  id: string;
+  name: string;
+  type: TrackType;
+  locked: boolean;
+  hidden: boolean;
+  muted: boolean;
+}
+
+export interface Sequence {
+  id: string;
+  name: string;
+  fps: number;
+  width: number;
+  height: number;
+  tracks: Track[];
+  clips: TimelineClip[];
+}
+
+export interface EditorState {
+  projectName: string;
+  sequences: Sequence[];
+  activeSequenceId: string;
+  mediaLibrary: MediaItem[];
+  selectedClipIds: string[];
+}
+
+export interface DragPayload {
+  source: 'media' | 'text-preset' | 'effect-preset' | 'filter-preset' | 'transition-preset';
+  id: string;
+}
