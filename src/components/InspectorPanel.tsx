@@ -745,6 +745,8 @@ export function InspectorPanel({
                     min={0}
                     max={100}
                     value={Math.round(evalIntensity)}
+                    title="Double-click to reset to 100%"
+                    onDoubleClick={() => patchFx({ intensity: 100 })}
                     onChange={(e) => {
                       const val = Number(e.target.value);
                       onUpdateClip(
@@ -801,6 +803,8 @@ export function InspectorPanel({
                         max={s.max}
                         step={s.key === 'blur' ? 0.5 : 1}
                         value={val}
+                        title={`Double-click to reset ${s.label} to 0`}
+                        onDoubleClick={() => patchFx({ [s.key]: 0 })}
                         onChange={(e) => patchFx({ [s.key]: Number(e.target.value) }, false)}
                       />
                       <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
@@ -873,7 +877,7 @@ export function InspectorPanel({
                   Scale
                 </span>
                 <div className="prop-control">
-                  <input type="range" className="studio-range" min={10} max={250} value={Math.round(evalTr.scale)} onChange={(e) => patchAnimated('scale', Number(e.target.value))} />
+                  <input type="range" className="studio-range" min={10} max={250} value={Math.round(evalTr.scale)} title="Double-click to reset Scale to 100%" onDoubleClick={() => patchAnimated('scale', 100)} onChange={(e) => patchAnimated('scale', Number(e.target.value))} />
                   <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>{Math.round(evalTr.scale)}%</span>
                 </div>
               </div>
@@ -889,7 +893,7 @@ export function InspectorPanel({
                   Rotation
                 </span>
                 <div className="prop-control">
-                  <input type="range" className="studio-range" min={-180} max={180} value={Math.round(evalTr.rotation)} onChange={(e) => patchAnimated('rotation', Number(e.target.value))} />
+                  <input type="range" className="studio-range" min={-180} max={180} value={Math.round(evalTr.rotation)} title="Double-click to reset Rotation to 0°" onDoubleClick={() => patchAnimated('rotation', 0)} onChange={(e) => patchAnimated('rotation', Number(e.target.value))} />
                   <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>{Math.round(evalTr.rotation)}°</span>
                 </div>
               </div>
@@ -905,7 +909,7 @@ export function InspectorPanel({
                   Opacity
                 </span>
                 <div className="prop-control">
-                  <input type="range" className="studio-range" min={0} max={100} value={Math.round(evalTr.opacity)} onChange={(e) => patchAnimated('opacity', Number(e.target.value))} />
+                  <input type="range" className="studio-range" min={0} max={100} value={Math.round(evalTr.opacity)} title="Double-click to reset Opacity to 100%" onDoubleClick={() => patchAnimated('opacity', 100)} onChange={(e) => patchAnimated('opacity', Number(e.target.value))} />
                   <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>{Math.round(evalTr.opacity)}%</span>
                 </div>
               </div>
@@ -1140,6 +1144,8 @@ export function InspectorPanel({
                     min={0}
                     max={200}
                     value={Math.round(evalVol)}
+                    title="Double-click to reset Volume to 100%"
+                    onDoubleClick={() => patchAud({ volume: 100 })}
                     onChange={(e) => {
                       const val = Number(e.target.value);
                       onUpdateClip(
@@ -1167,7 +1173,7 @@ export function InspectorPanel({
               <div className="prop-row">
                 <span className="prop-label">Fade In</span>
                 <div className="prop-control">
-                  <input type="range" className="studio-range" min={0} max={3} step={0.1} value={aud.fadeIn} onChange={(e) => patchAud({ fadeIn: Number(e.target.value) }, false)} />
+                  <input type="range" className="studio-range" min={0} max={3} step={0.1} value={aud.fadeIn} title="Double-click to reset Fade In" onDoubleClick={() => patchAud({ fadeIn: 0 })} onChange={(e) => patchAud({ fadeIn: Number(e.target.value) }, false)} />
                   <span className="unit-suffix" style={{ minWidth: 30, textAlign: 'right' }}>{aud.fadeIn.toFixed(1)}s</span>
                 </div>
               </div>
@@ -1175,7 +1181,7 @@ export function InspectorPanel({
               <div className="prop-row">
                 <span className="prop-label">Fade Out</span>
                 <div className="prop-control">
-                  <input type="range" className="studio-range" min={0} max={3} step={0.1} value={aud.fadeOut} onChange={(e) => patchAud({ fadeOut: Number(e.target.value) }, false)} />
+                  <input type="range" className="studio-range" min={0} max={3} step={0.1} value={aud.fadeOut} title="Double-click to reset Fade Out" onDoubleClick={() => patchAud({ fadeOut: 0 })} onChange={(e) => patchAud({ fadeOut: Number(e.target.value) }, false)} />
                   <span className="unit-suffix" style={{ minWidth: 30, textAlign: 'right' }}>{aud.fadeOut.toFixed(1)}s</span>
                 </div>
               </div>
@@ -1219,6 +1225,8 @@ export function InspectorPanel({
                       max={12}
                       step={0.5}
                       value={eq[band]}
+                      title={`Double-click to reset ${label} to 0 dB`}
+                      onDoubleClick={() => patchAud({ eq: { ...eq, [band]: 0 } })}
                       onChange={(e) => patchAud({ eq: { ...eq, [band]: Number(e.target.value) } }, false)}
                     />
                     <span className="unit-suffix" style={{ minWidth: 38, textAlign: 'right' }}>

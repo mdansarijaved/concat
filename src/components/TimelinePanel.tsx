@@ -506,6 +506,117 @@ export function TimelinePanel({
     window.addEventListener('mouseup', onUp);
   };
 
+  // Drag on-clip fade in/out corner handles (DaVinci Resolve / Final Cut style)
+  const startDragFade = (
+    e: React.MouseEvent,
+    clip: TimelineClip,
+    track: Track,
+    edge: 'in' | 'out'
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (track.locked) return;
+    onSelectClips([clip.id]);
+    onCommitDragHistory();
+
+    const startMouseX = e.clientX;
+    const isAudio = clip.type === 'audio';
+    const maxFade = Math.min(isAudio ? 4 : 3, Math.max(0.1, clip.duration * 0.46));
+    const origFade = isAudio
+      ? edge === 'in'
+        ? clip.audio?.fadeIn ?? 0
+        : clip.audio?.fadeOut ?? 0
+      : edge === 'in'
+        ? clip.transitionIn?.duration ?? 0
+        : clip.transitionOut?.duration ?? 0;
+
+    const onMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startMouseX;
+      const dt = (edge === 'in' ? dx : -dx) / zoom;
+      const raw = clamp(origFade + dt, 0, maxFade);
+      const val = raw < 0.04 ? 0 : Number(raw.toFixed(2));
+
+      setDragHud({
+        x: ev.clientX,
+        y: ev.clientY - 34,
+        text: `${edge === 'in' ? 'Fade In' : 'Fade Out'}: ${val === 0 ? 'Off' : `${val.toFixed(2)}s`}`,
+      });
+
+      if (isAudio) {
+        onUpdateClip(
+          clip.id,
+          (c) => {
+            const base = c.audio || { volume: 100, fadeIn: 0, fadeOut: 0, muted: false, speed: 1 };
+            return {
+              ...c,
+              audio: {
+                ...base,
+                [edge === 'in' ? 'fadeIn' : 'fadeOut']: val,
+              },
+            };
+          },
+          false
+        );
+      } else {
+        onUpdateClip(
+          clip.id,
+          (c) => {
+            if (edge === 'in') {
+              return {
+                ...c,
+                transitionIn:
+                  val <= 0
+                    ? undefined
+                    : { type: c.transitionIn?.type || 'cross-dissolve', duration: val },
+              };
+            }
+            return {
+              ...c,
+              transitionOut:
+                val <= 0
+                  ? undefined
+                  : { type: c.transitionOut?.type || 'cross-dissolve', duration: val },
+            };
+          },
+          false
+        );
+      }
+    };
+
+    const onUp = () => {
+      setDragHud(null);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const resetClipFade = (
+    e: React.MouseEvent,
+    clip: TimelineClip,
+    track: Track,
+    edge: 'in' | 'out'
+  ) => {
+    e.stopPropagation();
+    if (track.locked) return;
+    if (clip.type === 'audio') {
+      onUpdateClip(clip.id, (c) => ({
+        ...c,
+        audio: {
+          ...(c.audio || { volume: 100, fadeIn: 0, fadeOut: 0, muted: false, speed: 1 }),
+          [edge === 'in' ? 'fadeIn' : 'fadeOut']: 0,
+        },
+      }));
+    } else {
+      onUpdateClip(clip.id, (c) => ({
+        ...c,
+        [edge === 'in' ? 'transitionIn' : 'transitionOut']: undefined,
+      }));
+    }
+  };
+
   const handleLaneDrop = (e: React.DragEvent, track: Track) => {
     e.preventDefault();
     const raw = e.dataTransfer.getData('application/x-concat-item');
@@ -1094,6 +1205,64 @@ export function TimelinePanel({
                                   )}
                                 </div>
                               )}
+
+                              {/* Video Transition / Fade Ramp Overlays */}
+                              {(clip.transitionIn?.duration ?? 0) > 0.04 && (
+                                <svg
+                                  className="clip-fade-ramp left"
+                                  style={{
+                                    width: Math.min(widthPx * 0.45, clip.transitionIn!.duration * zoom),
+                                  }}
+                                  viewBox="0 0 100 100"
+                                  preserveAspectRatio="none"
+                                >
+                                  <polygon points="0,0 100,0 0,100" fill="rgba(8,8,8,0.68)" />
+                                  <line x1="0" y1="100" x2="100" y2="0" stroke="rgba(255,255,255,0.72)" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
+                                </svg>
+                              )}
+                              {(clip.transitionOut?.duration ?? 0) > 0.04 && (
+                                <svg
+                                  className="clip-fade-ramp right"
+                                  style={{
+                                    width: Math.min(widthPx * 0.45, clip.transitionOut!.duration * zoom),
+                                  }}
+                                  viewBox="0 0 100 100"
+                                  preserveAspectRatio="none"
+                                >
+                                  <polygon points="0,0 100,0 100,100" fill="rgba(8,8,8,0.68)" />
+                                  <line x1="0" y1="0" x2="100" y2="100" stroke="rgba(255,255,255,0.72)" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
+                                </svg>
+                              )}
+
+                              {/* Interactive Video Fade-In / Fade-Out Corner Handles */}
+                              {!track.locked && toolMode === 'select' && widthPx > 46 && (
+                                <>
+                                  <div
+                                    className={`clip-fade-handle left ${(clip.transitionIn?.duration ?? 0) > 0.04 ? 'active' : ''}`}
+                                    style={{
+                                      left: Math.min(
+                                        Math.max(4, widthPx * 0.45 - 5),
+                                        Math.max(4, (clip.transitionIn?.duration ?? 0) * zoom - 5)
+                                      ),
+                                    }}
+                                    title="Drag to adjust Video Fade In · Double-click to reset"
+                                    onMouseDown={(e) => startDragFade(e, clip, track, 'in')}
+                                    onDoubleClick={(e) => resetClipFade(e, clip, track, 'in')}
+                                  />
+                                  <div
+                                    className={`clip-fade-handle right ${(clip.transitionOut?.duration ?? 0) > 0.04 ? 'active' : ''}`}
+                                    style={{
+                                      right: Math.min(
+                                        Math.max(4, widthPx * 0.45 - 5),
+                                        Math.max(4, (clip.transitionOut?.duration ?? 0) * zoom - 5)
+                                      ),
+                                    }}
+                                    title="Drag to adjust Video Fade Out · Double-click to reset"
+                                    onMouseDown={(e) => startDragFade(e, clip, track, 'out')}
+                                    onDoubleClick={(e) => resetClipFade(e, clip, track, 'out')}
+                                  />
+                                </>
+                              )}
                             </div>
                           </>
                         )}
@@ -1118,32 +1287,61 @@ export function TimelinePanel({
                                 });
                               })()}
 
-                              {/* Visual Fade In / Fade Out envelopes */}
-                              {(clip.audio?.fadeIn ?? 0) > 0.05 && (
-                                <div
+                              {/* Interactive Audio Fade In / Fade Out SVG Envelopes */}
+                              {(clip.audio?.fadeIn ?? 0) > 0.04 && (
+                                <svg
+                                  className="clip-fade-ramp left"
                                   style={{
-                                    position: 'absolute',
-                                    left: 0,
-                                    top: 0,
-                                    bottom: 0,
-                                    width: Math.min(widthPx * 0.45, (clip.audio!.fadeIn) * zoom),
-                                    background: 'linear-gradient(to bottom right, rgba(10,16,12,0.72) 49%, transparent 51%)',
-                                    pointerEvents: 'none',
+                                    width: Math.min(widthPx * 0.45, clip.audio!.fadeIn * zoom),
                                   }}
-                                />
+                                  viewBox="0 0 100 100"
+                                  preserveAspectRatio="none"
+                                >
+                                  <polygon points="0,0 100,0 0,100" fill="rgba(8,14,11,0.72)" />
+                                  <line x1="0" y1="100" x2="100" y2="0" stroke="rgba(255,255,255,0.78)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+                                </svg>
                               )}
-                              {(clip.audio?.fadeOut ?? 0) > 0.05 && (
-                                <div
+                              {(clip.audio?.fadeOut ?? 0) > 0.04 && (
+                                <svg
+                                  className="clip-fade-ramp right"
                                   style={{
-                                    position: 'absolute',
-                                    right: 0,
-                                    top: 0,
-                                    bottom: 0,
-                                    width: Math.min(widthPx * 0.45, (clip.audio!.fadeOut) * zoom),
-                                    background: 'linear-gradient(to bottom left, rgba(10,16,12,0.72) 49%, transparent 51%)',
-                                    pointerEvents: 'none',
+                                    width: Math.min(widthPx * 0.45, clip.audio!.fadeOut * zoom),
                                   }}
-                                />
+                                  viewBox="0 0 100 100"
+                                  preserveAspectRatio="none"
+                                >
+                                  <polygon points="0,0 100,0 100,100" fill="rgba(8,14,11,0.72)" />
+                                  <line x1="0" y1="0" x2="100" y2="100" stroke="rgba(255,255,255,0.78)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+                                </svg>
+                              )}
+
+                              {!track.locked && toolMode === 'select' && widthPx > 42 && (
+                                <>
+                                  <div
+                                    className={`clip-fade-handle left ${(clip.audio?.fadeIn ?? 0) > 0.04 ? 'active' : ''}`}
+                                    style={{
+                                      left: Math.min(
+                                        Math.max(4, widthPx * 0.45 - 5),
+                                        Math.max(4, (clip.audio?.fadeIn ?? 0) * zoom - 5)
+                                      ),
+                                    }}
+                                    title="Drag to adjust Audio Fade In · Double-click to reset"
+                                    onMouseDown={(e) => startDragFade(e, clip, track, 'in')}
+                                    onDoubleClick={(e) => resetClipFade(e, clip, track, 'in')}
+                                  />
+                                  <div
+                                    className={`clip-fade-handle right ${(clip.audio?.fadeOut ?? 0) > 0.04 ? 'active' : ''}`}
+                                    style={{
+                                      right: Math.min(
+                                        Math.max(4, widthPx * 0.45 - 5),
+                                        Math.max(4, (clip.audio?.fadeOut ?? 0) * zoom - 5)
+                                      ),
+                                    }}
+                                    title="Drag to adjust Audio Fade Out · Double-click to reset"
+                                    onMouseDown={(e) => startDragFade(e, clip, track, 'out')}
+                                    onDoubleClick={(e) => resetClipFade(e, clip, track, 'out')}
+                                  />
+                                </>
                               )}
                             </div>
                           </>
