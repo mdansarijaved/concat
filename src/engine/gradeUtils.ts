@@ -1,6 +1,7 @@
 import { EffectProps, TimelineClip } from '../types/editor';
 import { clamp } from '../utils/timecode';
 import { evaluateClipEffectIntensity } from './keyframes';
+import { buildCombinedCurveLutRGBA, isIdentityCurves, ToneCurves } from './toneCurve';
 
 export interface AggregatedGrade {
   brightness: number;
@@ -22,7 +23,12 @@ export interface AggregatedGrade {
   lift: [number, number, number];
   gamma: [number, number, number];
   gain: [number, number, number];
+  curveLut: Uint8Array; // 256*4 RGBA8
+  curveStrength: number; // 0..1
+  curveHash: string;
 }
+
+const IDENTITY_LUT = buildCombinedCurveLutRGBA();
 
 export function aggregateEffectsAtTime(
   clips: TimelineClip[],
@@ -48,7 +54,13 @@ export function aggregateEffectsAtTime(
     lift: [0, 0, 0],
     gamma: [0, 0, 0],
     gain: [0, 0, 0],
+    curveLut: IDENTITY_LUT,
+    curveStrength: 0,
+    curveHash: 'id',
   };
+
+  let activeCurves: ToneCurves | undefined;
+  let activeCurveIntensity = 0;
 
   for (const clip of clips) {
     if (!clip.effect) continue;
@@ -85,12 +97,22 @@ export function aggregateEffectsAtTime(
       out.gain[1] += fx.gain[1] * k;
       out.gain[2] += fx.gain[2] * k;
     }
+    if (fx.curves && !isIdentityCurves(fx.curves)) {
+      activeCurves = fx.curves;
+      activeCurveIntensity = k;
+    }
+  }
+
+  if (activeCurves && activeCurveIntensity > 0.005) {
+    out.curveLut = buildCombinedCurveLutRGBA(activeCurves);
+    out.curveStrength = activeCurveIntensity;
+    out.curveHash = JSON.stringify(activeCurves);
   }
 
   return out;
 }
 
-// CPU-side exact parity color grade used for the live RGB/Luma Histogram Scope!
+// CPU-side exact parity color grade used for Live Histogram, RGB Parade & Vectorscope!
 export function applyGradeToPixelBuffer(data: Uint8ClampedArray, g: AggregatedGrade) {
   const expMul = Math.pow(2, g.exposure * 1.25);
   const brightAdd = g.brightness * 0.45;
@@ -101,6 +123,9 @@ export function applyGradeToPixelBuffer(data: Uint8ClampedArray, g: AggregatedGr
   const gammaR = clamp(1 - g.gamma[0] * 0.85, 0.35, 2.4);
   const gammaG = clamp(1 - g.gamma[1] * 0.85, 0.35, 2.4);
   const gammaB = clamp(1 - g.gamma[2] * 0.85, 0.35, 2.4);
+  const hasCurve = g.curveStrength > 0.005;
+  const lut = g.curveLut;
+  const cs = g.curveStrength;
 
   for (let i = 0; i < data.length; i += 4) {
     let r = (data[i] / 255) * expMul + brightAdd;
@@ -149,6 +174,19 @@ export function applyGradeToPixelBuffer(data: Uint8ClampedArray, g: AggregatedGr
       r = l2 + (r - l2) * boost;
       gr = l2 + (gr - l2) * boost;
       b = l2 + (b - l2) * boost;
+    }
+
+    // 256-entry RGB Tone Curve LUT
+    if (hasCurve) {
+      const ri = clamp(Math.round(r * 255), 0, 255);
+      const gi = clamp(Math.round(gr * 255), 0, 255);
+      const bi = clamp(Math.round(b * 255), 0, 255);
+      const cr = lut[ri * 4] / 255;
+      const cg = lut[gi * 4 + 1] / 255;
+      const cb = lut[bi * 4 + 2] / 255;
+      r = r + (cr - r) * cs;
+      gr = gr + (cg - gr) * cs;
+      b = b + (cb - b) * cs;
     }
 
     data[i] = clamp(Math.round(r * 255), 0, 255);

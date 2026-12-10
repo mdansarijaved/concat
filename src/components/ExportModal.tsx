@@ -115,6 +115,7 @@ export function ExportModal({
       const combinedStream = new MediaStream(tracks);
 
       const candidates = [
+        { mime: 'video/mp4;codecs=avc3.42E01E,mp4a.40.2', ext: 'mp4' },
         { mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
         { mime: 'video/webm;codecs=vp9,opus', ext: 'webm' },
         { mime: 'video/webm;codecs=vp9', ext: 'webm' },
@@ -153,6 +154,10 @@ export function ExportModal({
         totalFrames,
       });
 
+      // Prime video elements to frame 0 of export range before starting recorder
+      compositor.render(w, h, sequence, exportStart, mediaMap, { isPlaying: false });
+      await new Promise((r) => window.setTimeout(r, 180));
+
       recorder.start();
       const startWall = performance.now();
 
@@ -165,7 +170,8 @@ export function ExportModal({
           const elapsedSec = (performance.now() - startWall) / 1000;
           const seqTime = exportStart + elapsedSec;
           if (elapsedSec >= durationToRender) {
-            compositor.render(w, h, sequence, exportStart + durationToRender, mediaMap);
+            // Render a crisp midpoint thumbnail frame in the preview monitor when done
+            compositor.render(w, h, sequence, exportStart + durationToRender * 0.45, mediaMap);
             setProgress(100);
             setRenderMeta((m) => ({ ...m, frame: totalFrames }));
             resolve();
@@ -422,7 +428,7 @@ export function ExportModal({
               }}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <CheckCircle2 size={14} /> Exported ({fileSizeMb || 'Ready'})
+                <CheckCircle2 size={14} /> Exported · {renderMeta.backend} · {renderMeta.totalFrames} frames ({fileSizeMb || 'Ready'})
               </span>
               {downloadUrl && (
                 <a

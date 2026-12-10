@@ -12,6 +12,7 @@ import {
   FlipVertical2,
   ListFilter,
   RotateCcw,
+  Sparkles,
 } from 'lucide-react';
 import {
   AnimatableProp,
@@ -36,9 +37,9 @@ import {
   hasKeyframeNear,
   upsertOrRemoveKeyframe,
 } from '../engine/keyframes';
-import { clamp } from '../utils/timecode';
+import { clamp, uid } from '../utils/timecode';
 import { StudioSelect } from './StudioSelect';
-import { ColorWheelControl, LiveHistogramScope } from './ColorScopePanel';
+import { ColorWheelControl, LiveHistogramScope, ToneCurveEditor } from './ColorScopePanel';
 
 interface InspectorPanelProps {
   selectedClip: TimelineClip | null;
@@ -128,6 +129,9 @@ export function InspectorPanel({
   const [typoOpen, setTypoOpen] = useState(true);
   const [extraOpen, setExtraOpen] = useState(true);
   const [wheelsOpen, setWheelsOpen] = useState(true);
+  const [curvesOpen, setCurvesOpen] = useState(true);
+  const [cropOpen, setCropOpen] = useState(false);
+  const [chromaOpen, setChromaOpen] = useState(false);
   const [hexDraftColor, setHexDraftColor] = useState('ffffff');
   const [hexDraftBg, setHexDraftBg] = useState('000000');
 
@@ -180,6 +184,63 @@ export function InspectorPanel({
     ? clamp(currentTime - selectedClip.startTime, 0, Math.max(0.1, selectedClip.duration))
     : 0;
 
+  const applyMotionPreset = (clip: TimelineClip, preset: 'ken-burns' | 'zoom-out' | 'fade-io' | 'pop-in' | 'clear') => {
+    const dur = Math.max(0.6, clip.duration);
+    if (preset === 'clear') {
+      onUpdateClip(clip.id, (c) => ({ ...c, keyframes: undefined }));
+      return;
+    }
+    if (preset === 'ken-burns') {
+      onUpdateClip(clip.id, (c) => ({
+        ...c,
+        keyframes: {
+          ...c.keyframes,
+          scale: [
+            { id: uid('kf'), time: 0, value: 100, easing: 'linear' },
+            { id: uid('kf'), time: dur, value: 118, easing: 'ease-in-out' },
+          ],
+        },
+      }));
+    } else if (preset === 'zoom-out') {
+      onUpdateClip(clip.id, (c) => ({
+        ...c,
+        keyframes: {
+          ...c.keyframes,
+          scale: [
+            { id: uid('kf'), time: 0, value: 120, easing: 'ease-out' },
+            { id: uid('kf'), time: dur, value: 100, easing: 'ease-out' },
+          ],
+        },
+      }));
+    } else if (preset === 'fade-io') {
+      const f = Math.min(0.65, dur * 0.25);
+      onUpdateClip(clip.id, (c) => ({
+        ...c,
+        keyframes: {
+          ...c.keyframes,
+          opacity: [
+            { id: uid('kf'), time: 0, value: 0, easing: 'ease-out' },
+            { id: uid('kf'), time: f, value: 100, easing: 'ease-out' },
+            { id: uid('kf'), time: Math.max(f + 0.1, dur - f), value: 100, easing: 'linear' },
+            { id: uid('kf'), time: dur, value: 0, easing: 'ease-in' },
+          ],
+        },
+      }));
+    } else if (preset === 'pop-in') {
+      const baseScale = clip.transform?.scale ?? (clip.type === 'text' ? 69 : 100);
+      onUpdateClip(clip.id, (c) => ({
+        ...c,
+        keyframes: {
+          ...c.keyframes,
+          scale: [
+            { id: uid('kf'), time: 0, value: Math.max(20, Math.round(baseScale * 0.65)), easing: 'spring' },
+            { id: uid('kf'), time: Math.min(0.45, dur * 0.4), value: baseScale, easing: 'spring' },
+          ],
+        },
+      }));
+    }
+  };
+
   return (
     <aside className="studio-panel inspector-panel" style={{ width }}>
       {/* Top Segmented Tabs */}
@@ -224,6 +285,7 @@ export function InspectorPanel({
               onUpdateClip(selectedClip.id, (c) => ({
                 ...c,
                 transform: { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 },
+                chromaKey: undefined,
                 keyframes: undefined,
               }));
             } else if (selectedClip.type === 'effect' && selectedClip.effect) {
@@ -240,7 +302,7 @@ export function InspectorPanel({
       </div>
 
       <div className="inspector-scroll">
-        {/* NO CLIP SELECTED -> Sequence Settings + Live Scope */}
+        {/* NO CLIP SELECTED -> Sequence Settings + Live 3-Mode Scopes */}
         {!selectedClip && (
           <div className="inspector-section">
             <div className="inspector-section-toggle">
@@ -303,11 +365,7 @@ export function InspectorPanel({
             );
           };
 
-          const patchAnimatedProp = (
-            prop: 'scale' | 'rotation' | 'opacity',
-            val: number,
-            record = false
-          ) => {
+          const patchAnimatedProp = (prop: 'scale' | 'rotation' | 'opacity', val: number) => {
             onUpdateClip(
               selectedClip.id,
               (c) => {
@@ -318,17 +376,14 @@ export function InspectorPanel({
                 }
                 return updated;
               },
-              record
+              false
             );
           };
 
           return (
             <>
               <div className="inspector-section">
-                <button
-                  className="inspector-section-toggle"
-                  onClick={() => setTypoOpen((v) => !v)}
-                >
+                <button className="inspector-section-toggle" onClick={() => setTypoOpen((v) => !v)}>
                   <span>Typography</span>
                   {typoOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
                 </button>
@@ -341,11 +396,7 @@ export function InspectorPanel({
                         <StudioSelect
                           ariaLabel="Font family"
                           value={st.fontFamily}
-                          options={FONT_OPTIONS.map((f) => ({
-                            value: f,
-                            label: f,
-                            fontFamily: f,
-                          }))}
+                          options={FONT_OPTIONS.map((f) => ({ value: f, label: f, fontFamily: f }))}
                           onChange={(val) => patchStyle({ fontFamily: val })}
                         />
                       </div>
@@ -357,10 +408,7 @@ export function InspectorPanel({
                         <StudioSelect
                           ariaLabel="Font weight"
                           value={String(st.fontWeight)}
-                          options={FONT_WEIGHT_OPTIONS.map((w) => ({
-                            value: String(w.value),
-                            label: w.label,
-                          }))}
+                          options={FONT_WEIGHT_OPTIONS.map((w) => ({ value: String(w.value), label: w.label }))}
                           onChange={(val) => patchStyle({ fontWeight: Number(val) })}
                         />
                       </div>
@@ -371,9 +419,7 @@ export function InspectorPanel({
                         className="prop-label scrubbable"
                         title="Drag horizontally to scrub size"
                         onMouseDown={(e) =>
-                          startScrub(e, st.fontSize, 0.08, 1.5, 24, (val) =>
-                            patchStyle({ fontSize: val }, false)
-                          )
+                          startScrub(e, st.fontSize, 0.08, 1.5, 24, (val) => patchStyle({ fontSize: val }, false))
                         }
                       >
                         Size
@@ -386,9 +432,7 @@ export function InspectorPanel({
                           max="24"
                           className="studio-num-input"
                           value={st.fontSize}
-                          onChange={(e) =>
-                            patchStyle({ fontSize: clamp(Number(e.target.value) || 6.6, 1.5, 24) })
-                          }
+                          onChange={(e) => patchStyle({ fontSize: clamp(Number(e.target.value) || 6.6, 1.5, 24) })}
                         />
                         <span className="unit-suffix">%</span>
                       </div>
@@ -396,11 +440,7 @@ export function InspectorPanel({
 
                     <div className="prop-row">
                       <span className="prop-label">Italic</span>
-                      <ToggleSwitch
-                        checked={st.italic}
-                        onChange={(v) => patchStyle({ italic: v })}
-                        ariaLabel="Toggle italic"
-                      />
+                      <ToggleSwitch checked={st.italic} onChange={(v) => patchStyle({ italic: v })} ariaLabel="Toggle italic" />
                     </div>
 
                     <div className="prop-row">
@@ -418,17 +458,8 @@ export function InspectorPanel({
                           }}
                           onBlur={() => setHexDraftColor(normalizeHexDisplay(st.color))}
                         />
-                        <label
-                          className="color-swatch-label"
-                          style={{ backgroundColor: st.color }}
-                          title="Pick text color"
-                        >
-                          <input
-                            type="color"
-                            className="color-swatch-input"
-                            value={st.color}
-                            onChange={(e) => patchStyle({ color: e.target.value })}
-                          />
+                        <label className="color-swatch-label" style={{ backgroundColor: st.color }} title="Pick text color">
+                          <input type="color" className="color-swatch-input" value={st.color} onChange={(e) => patchStyle({ color: e.target.value })} />
                         </label>
                       </div>
                     </div>
@@ -438,9 +469,7 @@ export function InspectorPanel({
                         className="prop-label scrubbable"
                         title="Drag horizontally to scrub opacity"
                         onMouseDown={(e) =>
-                          startScrub(e, st.opacity, 0.5, 0, 100, (val) =>
-                            patchStyle({ opacity: Math.round(val) }, false)
-                          )
+                          startScrub(e, st.opacity, 0.5, 0, 100, (val) => patchStyle({ opacity: Math.round(val) }, false))
                         }
                       >
                         Opacity
@@ -452,9 +481,7 @@ export function InspectorPanel({
                           max="100"
                           className="studio-num-input"
                           value={st.opacity}
-                          onChange={(e) =>
-                            patchStyle({ opacity: clamp(Number(e.target.value) || 0, 0, 100) })
-                          }
+                          onChange={(e) => patchStyle({ opacity: clamp(Number(e.target.value) || 0, 0, 100) })}
                         />
                         <span className="unit-suffix">%</span>
                       </div>
@@ -463,29 +490,17 @@ export function InspectorPanel({
                     <div className="prop-row">
                       <span className="prop-label">
                         Drop shadow
-                        <span className="help-dot" title="Adds soft shadow behind caption text">
-                          ?
-                        </span>
+                        <span className="help-dot" title="Adds soft shadow behind caption text">?</span>
                       </span>
-                      <ToggleSwitch
-                        checked={st.dropShadow}
-                        onChange={(v) => patchStyle({ dropShadow: v })}
-                        ariaLabel="Toggle drop shadow"
-                      />
+                      <ToggleSwitch checked={st.dropShadow} onChange={(v) => patchStyle({ dropShadow: v })} ariaLabel="Toggle drop shadow" />
                     </div>
 
                     <div className="prop-row">
                       <span className="prop-label">
                         Background
-                        <span className="help-dot" title="Renders a rounded pill behind caption text">
-                          ?
-                        </span>
+                        <span className="help-dot" title="Renders a rounded pill behind caption text">?</span>
                       </span>
-                      <ToggleSwitch
-                        checked={st.background}
-                        onChange={(v) => patchStyle({ background: v })}
-                        ariaLabel="Toggle background"
-                      />
+                      <ToggleSwitch checked={st.background} onChange={(v) => patchStyle({ background: v })} ariaLabel="Toggle background" />
                     </div>
 
                     <div className="prop-row">
@@ -503,17 +518,8 @@ export function InspectorPanel({
                           }}
                           onBlur={() => setHexDraftBg(normalizeHexDisplay(st.backgroundColor))}
                         />
-                        <label
-                          className="color-swatch-label"
-                          style={{ backgroundColor: st.backgroundColor }}
-                          title="Pick background color"
-                        >
-                          <input
-                            type="color"
-                            className="color-swatch-input"
-                            value={st.backgroundColor}
-                            onChange={(e) => patchStyle({ backgroundColor: e.target.value })}
-                          />
+                        <label className="color-swatch-label" style={{ backgroundColor: st.backgroundColor }} title="Pick background color">
+                          <input type="color" className="color-swatch-input" value={st.backgroundColor} onChange={(e) => patchStyle({ backgroundColor: e.target.value })} />
                         </label>
                       </div>
                     </div>
@@ -524,11 +530,8 @@ export function InspectorPanel({
               <div style={{ height: 1, background: 'var(--border-panel)' }} />
 
               <div className="inspector-section">
-                <button
-                  className="inspector-section-toggle"
-                  onClick={() => setExtraOpen((v) => !v)}
-                >
-                  <span>Content &amp; Keyframes</span>
+                <button className="inspector-section-toggle" onClick={() => setExtraOpen((v) => !v)}>
+                  <span>Content &amp; Motion</span>
                   {extraOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
                 </button>
 
@@ -539,11 +542,7 @@ export function InspectorPanel({
                       value={selectedClip.text ?? selectedClip.name}
                       onChange={(e) => {
                         const val = e.target.value;
-                        onUpdateClip(selectedClip.id, (c) => ({
-                          ...c,
-                          text: val,
-                          name: val.split('\n')[0] || 'Text',
-                        }));
+                        onUpdateClip(selectedClip.id, (c) => ({ ...c, text: val, name: val.split('\n')[0] || 'Text' }));
                       }}
                       style={{
                         width: '100%',
@@ -567,11 +566,7 @@ export function InspectorPanel({
                             ['right', <AlignRight key="r" size={13} />],
                           ] as const
                         ).map(([al, icon]) => (
-                          <button
-                            key={al}
-                            className={`tool-btn ${st.align === al ? 'active' : ''}`}
-                            onClick={() => patchStyle({ align: al })}
-                          >
+                          <button key={al} className={`tool-btn ${st.align === al ? 'active' : ''}`} onClick={() => patchStyle({ align: al })}>
                             {icon}
                           </button>
                         ))}
@@ -597,9 +592,7 @@ export function InspectorPanel({
                           value={Math.round(evalTr.scale)}
                           onChange={(e) => patchAnimatedProp('scale', Number(e.target.value))}
                         />
-                        <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
-                          {Math.round(evalTr.scale)}%
-                        </span>
+                        <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>{Math.round(evalTr.scale)}%</span>
                       </div>
                     </div>
 
@@ -622,10 +615,20 @@ export function InspectorPanel({
                           value={Math.round(evalTr.rotation)}
                           onChange={(e) => patchAnimatedProp('rotation', Number(e.target.value))}
                         />
-                        <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
-                          {Math.round(evalTr.rotation)}°
-                        </span>
+                        <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>{Math.round(evalTr.rotation)}°</span>
                       </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 2 }}>
+                      <button type="button" className="anim-preset-chip" onClick={() => applyMotionPreset(selectedClip, 'pop-in')}>
+                        <Sparkles size={10} /> Spring Pop
+                      </button>
+                      <button type="button" className="anim-preset-chip" onClick={() => applyMotionPreset(selectedClip, 'fade-io')}>
+                        Fade In/Out
+                      </button>
+                      <button type="button" className="anim-preset-chip" onClick={() => applyMotionPreset(selectedClip, 'clear')}>
+                        Reset Keys
+                      </button>
                     </div>
                   </>
                 )}
@@ -638,10 +641,7 @@ export function InspectorPanel({
         {selectedClip?.type === 'text' && activeTab === 'effects' && (() => {
           const st = { ...DEFAULT_TEXT_STYLE, ...selectedClip.textStyle };
           const patchStyle = (patch: Partial<typeof st>) => {
-            onUpdateClip(selectedClip.id, (c) => ({
-              ...c,
-              textStyle: { ...DEFAULT_TEXT_STYLE, ...c.textStyle, ...patch },
-            }));
+            onUpdateClip(selectedClip.id, (c) => ({ ...c, textStyle: { ...DEFAULT_TEXT_STYLE, ...c.textStyle, ...patch } }));
           };
           return (
             <div className="inspector-section">
@@ -649,68 +649,35 @@ export function InspectorPanel({
               <div className="prop-row">
                 <span className="prop-label">BG Opacity</span>
                 <div className="prop-control">
-                  <input
-                    type="range"
-                    className="studio-range"
-                    min={0}
-                    max={100}
-                    value={st.backgroundOpacity}
-                    onChange={(e) => patchStyle({ backgroundOpacity: Number(e.target.value) })}
-                  />
-                  <span className="unit-suffix" style={{ minWidth: 32, textAlign: 'right' }}>
-                    {st.backgroundOpacity}%
-                  </span>
+                  <input type="range" className="studio-range" min={0} max={100} value={st.backgroundOpacity} onChange={(e) => patchStyle({ backgroundOpacity: Number(e.target.value) })} />
+                  <span className="unit-suffix" style={{ minWidth: 32, textAlign: 'right' }}>{st.backgroundOpacity}%</span>
                 </div>
               </div>
               <div className="prop-row">
                 <span className="prop-label">Line Height</span>
                 <div className="prop-control">
-                  <input
-                    type="range"
-                    className="studio-range"
-                    min={0.9}
-                    max={2.0}
-                    step={0.05}
-                    value={st.lineHeight}
-                    onChange={(e) => patchStyle({ lineHeight: Number(e.target.value) })}
-                  />
-                  <span className="unit-suffix" style={{ minWidth: 32, textAlign: 'right' }}>
-                    {st.lineHeight.toFixed(2)}
-                  </span>
+                  <input type="range" className="studio-range" min={0.9} max={2.0} step={0.05} value={st.lineHeight} onChange={(e) => patchStyle({ lineHeight: Number(e.target.value) })} />
+                  <span className="unit-suffix" style={{ minWidth: 32, textAlign: 'right' }}>{st.lineHeight.toFixed(2)}</span>
                 </div>
               </div>
               <div className="prop-row">
                 <span className="prop-label">Tracking</span>
                 <div className="prop-control">
-                  <input
-                    type="range"
-                    className="studio-range"
-                    min={-2}
-                    max={10}
-                    step={0.5}
-                    value={st.letterSpacing}
-                    onChange={(e) => patchStyle({ letterSpacing: Number(e.target.value) })}
-                  />
-                  <span className="unit-suffix" style={{ minWidth: 32, textAlign: 'right' }}>
-                    {st.letterSpacing}
-                  </span>
+                  <input type="range" className="studio-range" min={-2} max={10} step={0.5} value={st.letterSpacing} onChange={(e) => patchStyle({ letterSpacing: Number(e.target.value) })} />
+                  <span className="unit-suffix" style={{ minWidth: 32, textAlign: 'right' }}>{st.letterSpacing}</span>
                 </div>
               </div>
             </div>
           );
         })()}
 
-        {/* EFFECT / COLOR GRADE CLIP INSPECTOR (3-Way Wheels + Live RGB Scope + WebGPU Shaders!) */}
+        {/* EFFECT / COLOR GRADE CLIP INSPECTOR (3-Mode Scopes + 3-Way Wheels + GPU RGB Tone Curves!) */}
         {selectedClip?.type === 'effect' && selectedClip.effect && (() => {
           const fx = selectedClip.effect;
           const evalIntensity = evaluateClipEffectIntensity(selectedClip, currentTime);
 
           const patchFx = (patch: Partial<typeof fx>, record = true) => {
-            onUpdateClip(
-              selectedClip.id,
-              (c) => ({ ...c, effect: { ...c.effect!, ...patch } }),
-              record
-            );
+            onUpdateClip(selectedClip.id, (c) => ({ ...c, effect: { ...c.effect!, ...patch } }), record);
           };
 
           const sliders: { key: keyof typeof fx; label: string; min: number; max: number; unit?: string }[] = [
@@ -737,18 +704,13 @@ export function InspectorPanel({
                 <button
                   className="icon-btn"
                   title="Reset to Preset Defaults"
-                  onClick={() =>
-                    onUpdateClip(selectedClip.id, (c) => ({
-                      ...c,
-                      effect: createEffectFromPreset(fx.preset),
-                    }))
-                  }
+                  onClick={() => onUpdateClip(selectedClip.id, (c) => ({ ...c, effect: createEffectFromPreset(fx.preset) }))}
                 >
                   <RotateCcw size={13} />
                 </button>
               </div>
 
-              {/* Live RGB / Luma Scope */}
+              {/* 3-Mode Live Video Scopes (Histogram / RGB Parade / Vectorscope) */}
               <LiveHistogramScope sequence={sequence} currentTime={currentTime} mediaMap={mediaMap} />
 
               <div className="prop-row">
@@ -757,33 +719,23 @@ export function InspectorPanel({
                   <StudioSelect
                     ariaLabel="Effect preset"
                     value={fx.preset}
-                    options={Object.values(EFFECT_PRESETS).map((p) => ({
-                      value: p.preset,
-                      label: p.label,
-                    }))}
+                    options={Object.values(EFFECT_PRESETS).map((p) => ({ value: p.preset, label: p.label }))}
                     onChange={(val) => {
                       const nextPreset = val as EffectPresetId;
                       const created = createEffectFromPreset(nextPreset);
-                      onUpdateClip(selectedClip.id, (c) => ({
-                        ...c,
-                        name: created.label,
-                        effect: created,
-                      }));
+                      onUpdateClip(selectedClip.id, (c) => ({ ...c, name: created.label, effect: created }));
                     }}
                   />
                 </div>
               </div>
 
-              {/* Keyframable Intensity */}
               <div className="prop-row">
                 <span className="prop-label">
                   <KeyframeDiamondBtn
                     active={hasKeyframeNear(selectedClip, 'effectIntensity', localTime)}
                     hasAny={Boolean(selectedClip.keyframes?.effectIntensity?.length)}
                     label="Intensity"
-                    onClick={() =>
-                      onToggleKeyframe(selectedClip.id, 'effectIntensity', currentTime, evalIntensity)
-                    }
+                    onClick={() => onToggleKeyframe(selectedClip.id, 'effectIntensity', currentTime, evalIntensity)}
                   />
                   Intensity
                 </span>
@@ -809,39 +761,30 @@ export function InspectorPanel({
                       );
                     }}
                   />
-                  <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
-                    {Math.round(evalIntensity)}%
-                  </span>
+                  <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>{Math.round(evalIntensity)}%</span>
                 </div>
               </div>
 
-              {/* 3-Way Color Wheels (Lift / Gamma / Gain) */}
               <div style={{ height: 1, background: 'var(--border-panel)', margin: '2px 0' }} />
-              <button
-                className="inspector-section-toggle"
-                onClick={() => setWheelsOpen((v) => !v)}
-              >
+              <button className="inspector-section-toggle" onClick={() => setWheelsOpen((v) => !v)}>
                 <span>3-Way Color Wheels</span>
                 {wheelsOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
               </button>
               {wheelsOpen && (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, padding: '2px 0 4px' }}>
-                  <ColorWheelControl
-                    label="Lift"
-                    value={fx.lift || [0, 0, 0]}
-                    onChange={(rgb) => patchFx({ lift: rgb }, false)}
-                  />
-                  <ColorWheelControl
-                    label="Gamma"
-                    value={fx.gamma || [0, 0, 0]}
-                    onChange={(rgb) => patchFx({ gamma: rgb }, false)}
-                  />
-                  <ColorWheelControl
-                    label="Gain"
-                    value={fx.gain || [0, 0, 0]}
-                    onChange={(rgb) => patchFx({ gain: rgb }, false)}
-                  />
+                  <ColorWheelControl label="Lift" value={fx.lift || [0, 0, 0]} onChange={(rgb) => patchFx({ lift: rgb }, false)} />
+                  <ColorWheelControl label="Gamma" value={fx.gamma || [0, 0, 0]} onChange={(rgb) => patchFx({ gamma: rgb }, false)} />
+                  <ColorWheelControl label="Gain" value={fx.gain || [0, 0, 0]} onChange={(rgb) => patchFx({ gain: rgb }, false)} />
                 </div>
+              )}
+
+              <div style={{ height: 1, background: 'var(--border-panel)', margin: '2px 0' }} />
+              <button className="inspector-section-toggle" onClick={() => setCurvesOpen((v) => !v)}>
+                <span>RGB Tone Curves</span>
+                {curvesOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
+              </button>
+              {curvesOpen && (
+                <ToneCurveEditor curves={fx.curves} onChange={(nextCurves) => patchFx({ curves: nextCurves }, false)} />
               )}
 
               <div style={{ height: 1, background: 'var(--border-panel)', margin: '2px 0' }} />
@@ -873,14 +816,19 @@ export function InspectorPanel({
           );
         })()}
 
-        {/* VIDEO CLIP — PRIMARY TAB (With Keyframes!) */}
+        {/* VIDEO CLIP — PRIMARY TAB (Transform, Motion Presets, Crop, Chroma Key, Transitions) */}
         {selectedClip?.type === 'video' && activeTab === 'primary' && (() => {
           const evalTr = evaluateClipTransform(selectedClip, currentTime);
+          const crop = evalTr.crop || { top: 0, right: 0, bottom: 0, left: 0, radius: 0 };
+          const ck = selectedClip.chromaKey || {
+            enabled: false,
+            color: '#00d26a',
+            similarity: 34,
+            smoothness: 14,
+            spill: 45,
+          };
 
-          const patchAnimated = (
-            prop: 'scale' | 'rotation' | 'opacity',
-            val: number
-          ) => {
+          const patchAnimated = (prop: 'scale' | 'rotation' | 'opacity', val: number) => {
             onUpdateClip(
               selectedClip.id,
               (c) => {
@@ -895,11 +843,20 @@ export function InspectorPanel({
             );
           };
 
-          const patchTr = (patch: Partial<typeof evalTr>) => {
-            onUpdateClip(selectedClip.id, (c) => ({
-              ...c,
-              transform: { ...(c.transform || evalTr), ...patch },
-            }));
+          const patchTr = (patch: Partial<typeof evalTr>, record = true) => {
+            onUpdateClip(
+              selectedClip.id,
+              (c) => ({ ...c, transform: { ...(c.transform || evalTr), ...patch } }),
+              record
+            );
+          };
+
+          const patchCk = (patch: Partial<typeof ck>, record = true) => {
+            onUpdateClip(
+              selectedClip.id,
+              (c) => ({ ...c, chromaKey: { ...ck, ...patch } }),
+              record
+            );
           };
 
           return (
@@ -917,17 +874,8 @@ export function InspectorPanel({
                   Scale
                 </span>
                 <div className="prop-control">
-                  <input
-                    type="range"
-                    className="studio-range"
-                    min={10}
-                    max={250}
-                    value={Math.round(evalTr.scale)}
-                    onChange={(e) => patchAnimated('scale', Number(e.target.value))}
-                  />
-                  <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>
-                    {Math.round(evalTr.scale)}%
-                  </span>
+                  <input type="range" className="studio-range" min={10} max={250} value={Math.round(evalTr.scale)} onChange={(e) => patchAnimated('scale', Number(e.target.value))} />
+                  <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>{Math.round(evalTr.scale)}%</span>
                 </div>
               </div>
 
@@ -942,17 +890,8 @@ export function InspectorPanel({
                   Rotation
                 </span>
                 <div className="prop-control">
-                  <input
-                    type="range"
-                    className="studio-range"
-                    min={-180}
-                    max={180}
-                    value={Math.round(evalTr.rotation)}
-                    onChange={(e) => patchAnimated('rotation', Number(e.target.value))}
-                  />
-                  <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>
-                    {Math.round(evalTr.rotation)}°
-                  </span>
+                  <input type="range" className="studio-range" min={-180} max={180} value={Math.round(evalTr.rotation)} onChange={(e) => patchAnimated('rotation', Number(e.target.value))} />
+                  <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>{Math.round(evalTr.rotation)}°</span>
                 </div>
               </div>
 
@@ -967,39 +906,148 @@ export function InspectorPanel({
                   Opacity
                 </span>
                 <div className="prop-control">
-                  <input
-                    type="range"
-                    className="studio-range"
-                    min={0}
-                    max={100}
-                    value={Math.round(evalTr.opacity)}
-                    onChange={(e) => patchAnimated('opacity', Number(e.target.value))}
-                  />
-                  <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>
-                    {Math.round(evalTr.opacity)}%
-                  </span>
+                  <input type="range" className="studio-range" min={0} max={100} value={Math.round(evalTr.opacity)} onChange={(e) => patchAnimated('opacity', Number(e.target.value))} />
+                  <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>{Math.round(evalTr.opacity)}%</span>
                 </div>
               </div>
 
               <div className="prop-row">
                 <span className="prop-label">Flip</span>
                 <div style={{ display: 'flex', gap: 5 }}>
-                  <button
-                    className={`tool-btn ${evalTr.flipH ? 'active' : ''}`}
-                    title="Flip Horizontal"
-                    onClick={() => patchTr({ flipH: !evalTr.flipH })}
-                  >
+                  <button className={`tool-btn ${evalTr.flipH ? 'active' : ''}`} title="Flip Horizontal" onClick={() => patchTr({ flipH: !evalTr.flipH })}>
                     <FlipHorizontal2 size={14} />
                   </button>
-                  <button
-                    className={`tool-btn ${evalTr.flipV ? 'active' : ''}`}
-                    title="Flip Vertical"
-                    onClick={() => patchTr({ flipV: !evalTr.flipV })}
-                  >
+                  <button className={`tool-btn ${evalTr.flipV ? 'active' : ''}`} title="Flip Vertical" onClick={() => patchTr({ flipV: !evalTr.flipV })}>
                     <FlipVertical2 size={14} />
                   </button>
                 </div>
               </div>
+
+              <div className="prop-row">
+                <span className="prop-label">Fit Mode</span>
+                <div className="prop-control">
+                  <StudioSelect
+                    ariaLabel="Video fit mode"
+                    value={evalTr.fitMode || 'cover'}
+                    options={[
+                      { value: 'cover', label: 'Fill / Cover' },
+                      { value: 'contain', label: 'Fit / Letterbox' },
+                    ]}
+                    onChange={(val) => patchTr({ fitMode: val as 'cover' | 'contain' })}
+                  />
+                </div>
+              </div>
+
+              {selectedClip.mediaId && (() => {
+                const m = mediaMap.get(selectedClip.mediaId);
+                if (!m?.width || !m?.height) return null;
+                return (
+                  <div className="prop-row">
+                    <span className="prop-label">Source</span>
+                    <button
+                      type="button"
+                      className="compact-select-btn"
+                      title="Match sequence resolution to this video clip"
+                      onClick={() => onSetSequenceFormat(m.width!, m.height!)}
+                    >
+                      Match {m.width}×{m.height}
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* 1-Click Keyframe Motion Presets */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 2 }}>
+                <button type="button" className="anim-preset-chip" onClick={() => applyMotionPreset(selectedClip, 'ken-burns')}>
+                  <Sparkles size={10} /> Ken Burns In
+                </button>
+                <button type="button" className="anim-preset-chip" onClick={() => applyMotionPreset(selectedClip, 'zoom-out')}>
+                  Zoom Out
+                </button>
+                <button type="button" className="anim-preset-chip" onClick={() => applyMotionPreset(selectedClip, 'fade-io')}>
+                  Fade In/Out
+                </button>
+                <button type="button" className="anim-preset-chip" onClick={() => applyMotionPreset(selectedClip, 'clear')}>
+                  Clear Keys
+                </button>
+              </div>
+
+              {/* GPU Crop & Corner Radius */}
+              <div style={{ height: 1, background: 'var(--border-panel)', margin: '4px 0' }} />
+              <button className="inspector-section-toggle" onClick={() => setCropOpen((v) => !v)}>
+                <span>GPU Crop &amp; Corners</span>
+                {cropOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
+              </button>
+              {cropOpen && (
+                <>
+                  {(
+                    [
+                      ['left', 'Left'],
+                      ['right', 'Right'],
+                      ['top', 'Top'],
+                      ['bottom', 'Bottom'],
+                      ['radius', 'Corner Radius'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <div className="prop-row" key={key}>
+                      <span className="prop-label">{label}</span>
+                      <div className="prop-control">
+                        <input
+                          type="range"
+                          className="studio-range"
+                          min={0}
+                          max={key === 'radius' ? 50 : 45}
+                          value={crop[key]}
+                          onChange={(e) => patchTr({ crop: { ...crop, [key]: Number(e.target.value) } }, false)}
+                        />
+                        <span className="unit-suffix" style={{ minWidth: 32, textAlign: 'right' }}>{crop[key]}%</span>
+                      </div>
+                    </div>
+                  ))}
+                </>
+              )}
+
+              {/* GPU Chroma Key (Green/Blue Screen) */}
+              <div style={{ height: 1, background: 'var(--border-panel)', margin: '4px 0' }} />
+              <button className="inspector-section-toggle" onClick={() => setChromaOpen((v) => !v)}>
+                <span>GPU Chroma Key</span>
+                {chromaOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
+              </button>
+              {chromaOpen && (
+                <>
+                  <div className="prop-row">
+                    <span className="prop-label">Enable Keying</span>
+                    <ToggleSwitch checked={ck.enabled} onChange={(v) => patchCk({ enabled: v })} ariaLabel="Enable Chroma Key" />
+                  </div>
+                  <div className="prop-row">
+                    <span className="prop-label">Key Color</span>
+                    <label className="color-swatch-label" style={{ backgroundColor: ck.color }} title="Pick chroma key color">
+                      <input type="color" className="color-swatch-input" value={ck.color} onChange={(e) => patchCk({ color: e.target.value }, false)} />
+                    </label>
+                  </div>
+                  <div className="prop-row">
+                    <span className="prop-label">Similarity</span>
+                    <div className="prop-control">
+                      <input type="range" className="studio-range" min={5} max={85} value={ck.similarity} onChange={(e) => patchCk({ similarity: Number(e.target.value) }, false)} />
+                      <span className="unit-suffix" style={{ minWidth: 32, textAlign: 'right' }}>{ck.similarity}%</span>
+                    </div>
+                  </div>
+                  <div className="prop-row">
+                    <span className="prop-label">Smoothness</span>
+                    <div className="prop-control">
+                      <input type="range" className="studio-range" min={2} max={50} value={ck.smoothness} onChange={(e) => patchCk({ smoothness: Number(e.target.value) }, false)} />
+                      <span className="unit-suffix" style={{ minWidth: 32, textAlign: 'right' }}>{ck.smoothness}%</span>
+                    </div>
+                  </div>
+                  <div className="prop-row">
+                    <span className="prop-label">Despill</span>
+                    <div className="prop-control">
+                      <input type="range" className="studio-range" min={0} max={100} value={ck.spill} onChange={(e) => patchCk({ spill: Number(e.target.value) }, false)} />
+                      <span className="unit-suffix" style={{ minWidth: 32, textAlign: 'right' }}>{ck.spill}%</span>
+                    </div>
+                  </div>
+                </>
+              )}
 
               <div style={{ height: 1, background: 'var(--border-panel)', margin: '4px 0' }} />
               <div className="inspector-section-toggle">GPU Transitions</div>
@@ -1010,16 +1058,10 @@ export function InspectorPanel({
                   <StudioSelect
                     ariaLabel="Intro transition"
                     value={selectedClip.transitionIn?.type || 'none'}
-                    options={[
-                      { value: 'none', label: 'None' },
-                      ...TRANSITION_PRESETS.map((t) => ({ value: t.id, label: t.name })),
-                    ]}
+                    options={[{ value: 'none', label: 'None' }, ...TRANSITION_PRESETS.map((t) => ({ value: t.id, label: t.name }))]}
                     onChange={(val) => {
                       const next = val as TransitionType;
-                      onUpdateClip(selectedClip.id, (c) => ({
-                        ...c,
-                        transitionIn: next === 'none' ? undefined : { type: next, duration: 0.6 },
-                      }));
+                      onUpdateClip(selectedClip.id, (c) => ({ ...c, transitionIn: next === 'none' ? undefined : { type: next, duration: 0.6 } }));
                     }}
                   />
                 </div>
@@ -1031,16 +1073,10 @@ export function InspectorPanel({
                   <StudioSelect
                     ariaLabel="Outro transition"
                     value={selectedClip.transitionOut?.type || 'none'}
-                    options={[
-                      { value: 'none', label: 'None' },
-                      ...TRANSITION_PRESETS.map((t) => ({ value: t.id, label: t.name })),
-                    ]}
+                    options={[{ value: 'none', label: 'None' }, ...TRANSITION_PRESETS.map((t) => ({ value: t.id, label: t.name }))]}
                     onChange={(val) => {
                       const next = val as TransitionType;
-                      onUpdateClip(selectedClip.id, (c) => ({
-                        ...c,
-                        transitionOut: next === 'none' ? undefined : { type: next, duration: 0.6 },
-                      }));
+                      onUpdateClip(selectedClip.id, (c) => ({ ...c, transitionOut: next === 'none' ? undefined : { type: next, duration: 0.6 } }));
                     }}
                   />
                 </div>
@@ -1053,19 +1089,12 @@ export function InspectorPanel({
         {selectedClip?.type === 'video' && activeTab === 'effects' && (
           <div className="inspector-section">
             <LiveHistogramScope sequence={sequence} currentTime={currentTime} mediaMap={mediaMap} />
-            <div className="inspector-section-toggle">Quick WebGPU Look Layers</div>
+            <div className="inspector-section-toggle">Quick WebGPU Cinema LUTs</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-              {(['vivid', 'cinematic', 'noir', 'warm', 'cool', 'vhs'] as EffectPresetId[]).map(
+              {(['vivid', 'cinematic', 'kodak-2383', 'teal-orange', 'fuji-eterna', 'noir', 'vhs', 'cyberpunk'] as EffectPresetId[]).map(
                 (pid) => (
-                  <button
-                    key={pid}
-                    className="preset-card"
-                    style={{ padding: '7px 9px' }}
-                    onClick={() => onAddEffectPreset(pid)}
-                  >
-                    <span style={{ fontSize: 11, fontWeight: 500 }}>
-                      {EFFECT_PRESETS[pid].label}
-                    </span>
+                  <button key={pid} className="preset-card" style={{ padding: '7px 9px' }} onClick={() => onAddEffectPreset(pid)}>
+                    <span style={{ fontSize: 11, fontWeight: 500 }}>{EFFECT_PRESETS[pid].label}</span>
                   </button>
                 )
               )}
@@ -1073,7 +1102,7 @@ export function InspectorPanel({
           </div>
         )}
 
-        {/* AUDIO INSPECTOR */}
+        {/* AUDIO INSPECTOR (With Real-Time 3-Band Parametric EQ + Dynamics Compressor!) */}
         {(selectedClip?.type === 'audio' ||
           (selectedClip?.type === 'video' && activeTab === 'audio')) && (() => {
           const aud = selectedClip.audio || {
@@ -1084,14 +1113,11 @@ export function InspectorPanel({
             speed: 1,
             noiseReduction: false,
           };
+          const eq = aud.eq || { low: 0, mid: 0, high: 0, compressor: false };
           const evalVol = evaluateClipVolume(selectedClip, currentTime);
 
           const patchAud = (patch: Partial<typeof aud>, record = true) => {
-            onUpdateClip(
-              selectedClip.id,
-              (c) => ({ ...c, audio: { ...aud, ...patch } }),
-              record
-            );
+            onUpdateClip(selectedClip.id, (c) => ({ ...c, audio: { ...aud, ...patch } }), record);
           };
 
           return (
@@ -1130,54 +1156,28 @@ export function InspectorPanel({
                       );
                     }}
                   />
-                  <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>
-                    {Math.round(evalVol)}%
-                  </span>
+                  <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>{Math.round(evalVol)}%</span>
                 </div>
               </div>
 
               <div className="prop-row">
                 <span className="prop-label">Mute Clip</span>
-                <ToggleSwitch
-                  checked={aud.muted}
-                  onChange={(v) => patchAud({ muted: v })}
-                  ariaLabel="Mute clip audio"
-                />
+                <ToggleSwitch checked={aud.muted} onChange={(v) => patchAud({ muted: v })} ariaLabel="Mute clip audio" />
               </div>
 
               <div className="prop-row">
                 <span className="prop-label">Fade In</span>
                 <div className="prop-control">
-                  <input
-                    type="range"
-                    className="studio-range"
-                    min={0}
-                    max={3}
-                    step={0.1}
-                    value={aud.fadeIn}
-                    onChange={(e) => patchAud({ fadeIn: Number(e.target.value) }, false)}
-                  />
-                  <span className="unit-suffix" style={{ minWidth: 30, textAlign: 'right' }}>
-                    {aud.fadeIn.toFixed(1)}s
-                  </span>
+                  <input type="range" className="studio-range" min={0} max={3} step={0.1} value={aud.fadeIn} onChange={(e) => patchAud({ fadeIn: Number(e.target.value) }, false)} />
+                  <span className="unit-suffix" style={{ minWidth: 30, textAlign: 'right' }}>{aud.fadeIn.toFixed(1)}s</span>
                 </div>
               </div>
 
               <div className="prop-row">
                 <span className="prop-label">Fade Out</span>
                 <div className="prop-control">
-                  <input
-                    type="range"
-                    className="studio-range"
-                    min={0}
-                    max={3}
-                    step={0.1}
-                    value={aud.fadeOut}
-                    onChange={(e) => patchAud({ fadeOut: Number(e.target.value) }, false)}
-                  />
-                  <span className="unit-suffix" style={{ minWidth: 30, textAlign: 'right' }}>
-                    {aud.fadeOut.toFixed(1)}s
-                  </span>
+                  <input type="range" className="studio-range" min={0} max={3} step={0.1} value={aud.fadeOut} onChange={(e) => patchAud({ fadeOut: Number(e.target.value) }, false)} />
+                  <span className="unit-suffix" style={{ minWidth: 30, textAlign: 'right' }}>{aud.fadeOut.toFixed(1)}s</span>
                 </div>
               </div>
 
@@ -1200,12 +1200,41 @@ export function InspectorPanel({
                 </div>
               </div>
 
+              <div style={{ height: 1, background: 'var(--border-panel)', margin: '4px 0' }} />
+              <div className="inspector-section-toggle">3-Band Parametric EQ</div>
+
+              {(
+                [
+                  ['low', 'Bass (180 Hz)'],
+                  ['mid', 'Presence (1.2 kHz)'],
+                  ['high', 'Air (6 kHz)'],
+                ] as const
+              ).map(([band, label]) => (
+                <div className="prop-row" key={band}>
+                  <span className="prop-label">{label}</span>
+                  <div className="prop-control">
+                    <input
+                      type="range"
+                      className="studio-range"
+                      min={-12}
+                      max={12}
+                      step={0.5}
+                      value={eq[band]}
+                      onChange={(e) => patchAud({ eq: { ...eq, [band]: Number(e.target.value) } }, false)}
+                    />
+                    <span className="unit-suffix" style={{ minWidth: 38, textAlign: 'right' }}>
+                      {eq[band] > 0 ? `+${eq[band]}` : eq[band]} dB
+                    </span>
+                  </div>
+                </div>
+              ))}
+
               <div className="prop-row">
-                <span className="prop-label">Voice Isolation</span>
+                <span className="prop-label">Studio Compressor</span>
                 <ToggleSwitch
-                  checked={Boolean(aud.noiseReduction)}
-                  onChange={(v) => patchAud({ noiseReduction: v })}
-                  ariaLabel="Toggle voice isolation"
+                  checked={eq.compressor}
+                  onChange={(v) => patchAud({ eq: { ...eq, compressor: v } })}
+                  ariaLabel="Toggle broadcast audio compressor"
                 />
               </div>
             </div>

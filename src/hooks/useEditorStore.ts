@@ -629,6 +629,62 @@ export function useEditorStore() {
     [commit]
   );
 
+  const detachAudio = useCallback(
+    (clipId: string) => {
+      commit((prev) => {
+        const seq = prev.sequences.find((s) => s.id === prev.activeSequenceId);
+        if (!seq) return prev;
+        const vid = seq.clips.find((c) => c.id === clipId && c.type === 'video');
+        if (!vid || !vid.mediaId) return prev;
+
+        const found = findOrCreateTrack(seq, 'audio');
+        const newAudioId = uid('clip');
+        const audioClip: TimelineClip = {
+          id: newAudioId,
+          trackId: found.trackId,
+          type: 'audio',
+          name: `${vid.name.replace(/\.[^.]+$/, '')} (Audio)`,
+          mediaId: vid.mediaId,
+          startTime: vid.startTime,
+          duration: vid.duration,
+          trimStart: vid.trimStart,
+          sourceDuration: vid.sourceDuration,
+          audio: {
+            volume: vid.audio?.volume ?? 100,
+            fadeIn: vid.audio?.fadeIn ?? 0,
+            fadeOut: vid.audio?.fadeOut ?? 0,
+            muted: false,
+            speed: vid.audio?.speed ?? 1,
+          },
+        };
+
+        const updatedClips = found.seq.clips.map((c) =>
+          c.id === vid.id
+            ? {
+                ...c,
+                audio: {
+                  volume: c.audio?.volume ?? 100,
+                  fadeIn: c.audio?.fadeIn ?? 0,
+                  fadeOut: c.audio?.fadeOut ?? 0,
+                  speed: c.audio?.speed ?? 1,
+                  muted: true,
+                },
+              }
+            : c
+        );
+
+        return {
+          ...prev,
+          selectedClipIds: [newAudioId],
+          sequences: prev.sequences.map((s) =>
+            s.id === seq.id ? { ...found.seq, clips: [...updatedClips, audioClip] } : s
+          ),
+        };
+      });
+    },
+    [commit]
+  );
+
   const setSequenceFormat = useCallback(
     (width: number, height: number, fps?: number) => {
       updateActiveSequence((seq) => ({
@@ -872,6 +928,7 @@ export function useEditorStore() {
     splitAtTime,
     deleteClips,
     duplicateClips,
+    detachAudio,
     setSequenceFormat,
     loadTemplate,
     resetProject,

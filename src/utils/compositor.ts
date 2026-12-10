@@ -167,8 +167,46 @@ export function renderCompositeFrame(
   sequence: Sequence,
   currentTime: number,
   mediaMap: Map<string, MediaItem>,
-  options?: { isPlaying?: boolean; safeGuides?: boolean }
+  options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean; splitPosition?: number }
 ) {
+  if (options?.splitCompare) {
+    const splitX = Math.round(width * clamp(options.splitPosition ?? 0.5, 0.02, 0.98));
+    // Left half: ungraded original video + text
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, splitX, height);
+    ctx.clip();
+    renderCompositeFrame(
+      ctx,
+      width,
+      height,
+      { ...sequence, clips: sequence.clips.filter((c) => c.type !== 'effect') },
+      currentTime,
+      mediaMap,
+      { isPlaying: options.isPlaying, safeGuides: options.safeGuides, splitCompare: false }
+    );
+    ctx.restore();
+
+    // Right half: graded scene + text
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(splitX, 0, width - splitX, height);
+    ctx.clip();
+    renderCompositeFrame(ctx, width, height, sequence, currentTime, mediaMap, {
+      isPlaying: options.isPlaying,
+      safeGuides: options.safeGuides,
+      splitCompare: false,
+    });
+    ctx.restore();
+
+    // Divider line
+    ctx.save();
+    ctx.fillStyle = '#b8a8ff';
+    ctx.fillRect(splitX - 1, 0, 2, height);
+    ctx.restore();
+    return;
+  }
+
   ctx.save();
   ctx.clearRect(0, 0, width, height);
 
@@ -342,10 +380,13 @@ export function renderCompositeFrame(
       }
     }
 
-    // Cover-fit calculation
-    const coverScale = Math.max(width / srcW, height / srcH);
-    const drawW = srcW * coverScale;
-    const drawH = srcH * coverScale;
+    // Cover or Contain fit calculation
+    const fitScale =
+      transform.fitMode === 'contain'
+        ? Math.min(width / srcW, height / srcH)
+        : Math.max(width / srcW, height / srcH);
+    const drawW = srcW * fitScale;
+    const drawH = srcH * fitScale;
 
     ctx.save();
     if (wipeFraction < 0.999) {

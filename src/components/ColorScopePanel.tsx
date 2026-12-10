@@ -1,9 +1,15 @@
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { MediaItem, Sequence } from '../types/editor';
-import { sampleLiveHistogram } from '../engine/webgpuCompositor';
+import { sampleGradedScopePixels } from '../engine/webgpuCompositor';
+import {
+  createDefaultToneCurves,
+  CurvePoint,
+  evaluateCurve256,
+  ToneCurves,
+} from '../engine/toneCurve';
 import { clamp } from '../utils/timecode';
 
 interface LiveHistogramScopeProps {
@@ -12,12 +18,15 @@ interface LiveHistogramScopeProps {
   mediaMap: Map<string, MediaItem>;
 }
 
+type ScopeMode = 'histogram' | 'parade' | 'vector';
+
 export function LiveHistogramScope({
   sequence,
   currentTime,
   mediaMap,
 }: LiveHistogramScopeProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [mode, setMode] = useState<ScopeMode>('histogram');
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -25,7 +34,7 @@ export function LiveHistogramScope({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const scope = sampleLiveHistogram(sequence, currentTime, mediaMap);
+    const frame = sampleGradedScopePixels(sequence, currentTime, mediaMap);
     const w = canvas.width;
     const h = canvas.height;
 
@@ -33,64 +42,173 @@ export function LiveHistogramScope({
     ctx.fillStyle = '#111116';
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle IRE grid lines (25%, 50%, 75%)
-    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
-    ctx.lineWidth = 1;
-    for (const frac of [0.25, 0.5, 0.75]) {
-      const y = Math.round(h * frac) + 0.5;
+    if (!frame) return;
+    const { data, width: sw, height: sh } = frame;
+
+    if (mode === 'histogram') {
+      // IRE Grid lines
+      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+      ctx.lineWidth = 1;
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const y = Math.round(h * frac) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+
+      const bins = 32;
+      const rB = new Array<number>(bins).fill(0);
+      const gB = new Array<number>(bins).fill(0);
+      const bB = new Array<number>(bins).fill(0);
+      const yB = new Array<number>(bins).fill(0);
+      let maxV = 1;
+
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const y = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
+        const ri = Math.min(bins - 1, r >> 3);
+        const gi = Math.min(bins - 1, g >> 3);
+        const bi = Math.min(bins - 1, b >> 3);
+        const yi = Math.min(bins - 1, y >> 3);
+        rB[ri]++; gB[gi]++; bB[bi]++; yB[yi]++;
+        if (yB[yi] > maxV) maxV = yB[yi];
+        if (rB[ri] > maxV) maxV = rB[ri];
+        if (gB[gi] > maxV) maxV = gB[gi];
+        if (bB[bi] > maxV) maxV = bB[bi];
+      }
+
+      const drawCurve = (arr: number[], fill: string, stroke: string) => {
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        for (let i = 0; i < bins; i++) {
+          ctx.lineTo((i / (bins - 1)) * w, h - (arr[i] / maxV) * (h - 6) - 2);
+        }
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+
+        ctx.beginPath();
+        for (let i = 0; i < bins; i++) {
+          const x = (i / (bins - 1)) * w;
+          const y = h - (arr[i] / maxV) * (h - 6) - 2;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      };
+
+      ctx.globalCompositeOperation = 'screen';
+      drawCurve(rB, 'rgba(244, 63, 94, 0.26)', 'rgba(251, 113, 133, 0.9)');
+      drawCurve(gB, 'rgba(34, 197, 94, 0.24)', 'rgba(74, 222, 128, 0.9)');
+      drawCurve(bB, 'rgba(59, 130, 246, 0.28)', 'rgba(96, 165, 250, 0.92)');
+      drawCurve(yB, 'rgba(255, 255, 255, 0.08)', 'rgba(235, 235, 245, 0.65)');
+      ctx.globalCompositeOperation = 'source-over';
+    } else if (mode === 'parade') {
+      // DaVinci Resolve-style 3-column RGB Parade spatial waveform!
+      const colW = w / 3;
+      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+      ctx.lineWidth = 1;
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const y = Math.round(h * frac) + 0.5;
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+      }
       ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
+      ctx.moveTo(colW, 0); ctx.lineTo(colW, h);
+      ctx.moveTo(colW * 2, 0); ctx.lineTo(colW * 2, h);
       ctx.stroke();
+
+      const colors = [
+        'rgba(251, 113, 133, 0.26)',
+        'rgba(74, 222, 128, 0.26)',
+        'rgba(96, 165, 250, 0.3)',
+      ];
+      for (let x = 0; x < sw; x += 2) {
+        const relX = (x / sw) * (colW - 4) + 2;
+        for (let y = 0; y < sh; y += 2) {
+          const idx = (y * sw + x) * 4;
+          for (let ch = 0; ch < 3; ch++) {
+            const val = data[idx + ch] / 255;
+            const py = h - 3 - val * (h - 6);
+            ctx.fillStyle = colors[ch];
+            ctx.fillRect(ch * colW + relX, py, 1.5, 1.5);
+          }
+        }
+      }
+    } else {
+      // Broadcast Vectorscope with Skin Tone I-Line!
+      const cx = w / 2;
+      const cy = h / 2;
+      const radius = Math.min(cx, cy) - 5;
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy, radius * 0.55, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - radius, cy); ctx.lineTo(cx + radius, cy);
+      ctx.moveTo(cx, cy - radius); ctx.lineTo(cx, cy + radius);
+      ctx.stroke();
+
+      // Skin-tone I-line (~123 degrees)
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.45)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx - Math.cos(0.58) * radius, cy - Math.sin(0.58) * radius);
+      ctx.stroke();
+
+      for (let i = 0; i < data.length; i += 8) {
+        const r = data[i] / 255;
+        const g = data[i + 1] / 255;
+        const b = data[i + 2] / 255;
+        const y = 0.299 * r + 0.587 * g + 0.114 * b;
+        const cb = (b - y) * 1.15;
+        const cr = (r - y) * 1.15;
+        const px = cx + cb * radius * 1.45;
+        const py = cy - cr * radius * 1.45;
+        ctx.fillStyle = `rgba(${data[i]}, ${data[i + 1]}, ${data[i + 2]}, 0.42)`;
+        ctx.fillRect(px, py, 1.5, 1.5);
+      }
     }
-
-    const drawCurve = (bins: number[], fill: string, stroke: string) => {
-      const n = bins.length;
-      ctx.beginPath();
-      ctx.moveTo(0, h);
-      for (let i = 0; i < n; i++) {
-        const x = (i / (n - 1)) * w;
-        const y = h - bins[i] * (h - 6) - 2;
-        ctx.lineTo(x, y);
-      }
-      ctx.lineTo(w, h);
-      ctx.closePath();
-      ctx.fillStyle = fill;
-      ctx.fill();
-
-      ctx.beginPath();
-      for (let i = 0; i < n; i++) {
-        const x = (i / (n - 1)) * w;
-        const y = h - bins[i] * (h - 6) - 2;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-    };
-
-    ctx.globalCompositeOperation = 'screen';
-    drawCurve(scope.red, 'rgba(244, 63, 94, 0.25)', 'rgba(251, 113, 133, 0.85)');
-    drawCurve(scope.green, 'rgba(34, 197, 94, 0.24)', 'rgba(74, 222, 128, 0.85)');
-    drawCurve(scope.blue, 'rgba(59, 130, 246, 0.26)', 'rgba(96, 165, 250, 0.9)');
-    drawCurve(scope.luma, 'rgba(255, 255, 255, 0.08)', 'rgba(235, 235, 245, 0.65)');
-    ctx.globalCompositeOperation = 'source-over';
-  }, [sequence, currentTime, mediaMap]);
+  }, [sequence, currentTime, mediaMap, mode]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--text-muted)' }}>
-        <span>RGB / Luma Scope</span>
-        <span>0 — 100 IRE</span>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="scope-tabs">
+          {(
+            [
+              ['histogram', 'Histogram'],
+              ['parade', 'Parade'],
+              ['vector', 'Vector'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`scope-tab-btn ${mode === id ? 'active' : ''}`}
+              onClick={() => setMode(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <span style={{ fontSize: 9.5, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+          {mode === 'vector' ? 'BT.709' : '0–100 IRE'}
+        </span>
       </div>
       <canvas
         ref={canvasRef}
-        width={256}
-        height={64}
+        width={264}
+        height={mode === 'vector' ? 92 : 68}
         style={{
           width: '100%',
-          height: 64,
+          height: mode === 'vector' ? 92 : 68,
           borderRadius: 6,
           border: '1px solid var(--border-subtle)',
           display: 'block',
@@ -109,7 +227,6 @@ interface ColorWheelProps {
 export function ColorWheelControl({ label, value, onChange }: ColorWheelProps) {
   const wheelRef = useRef<HTMLDivElement>(null);
 
-  // Convert RGB offset back into polar 2D handle coordinates (-1..1)
   const dx = clamp((value[0] - value[2]) * 2.4, -1, 1);
   const dy = clamp(((value[0] + value[2]) * 0.5 - value[1]) * 2.8, -1, 1);
 
@@ -126,7 +243,6 @@ export function ColorWheelControl({ label, value, onChange }: ColorWheelProps) {
       ny /= mag;
     }
 
-    // Map 2D chromatic vector onto balanced RGB lift/gamma/gain offset
     const strength = 0.28;
     const rOff = clamp(nx * strength + ny * strength * 0.35, -0.35, 0.35);
     const gOff = clamp(-ny * strength * 0.85, -0.35, 0.35);
@@ -177,6 +293,186 @@ export function ColorWheelControl({ label, value, onChange }: ColorWheelProps) {
           }}
         />
       </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// Interactive 4-Channel RGB Tone Curve Editor (Master / Red / Green / Blue)
+// ============================================================================
+type CurveChannel = keyof ToneCurves;
+
+const CHANNEL_COLOR: Record<CurveChannel, string> = {
+  master: '#e5e5ef',
+  red: '#fb7185',
+  green: '#4ade80',
+  blue: '#60a5fa',
+};
+
+interface ToneCurveEditorProps {
+  curves?: ToneCurves;
+  onChange: (next: ToneCurves) => void;
+}
+
+export function ToneCurveEditor({ curves, onChange }: ToneCurveEditorProps) {
+  const [channel, setChannel] = useState<CurveChannel>('master');
+  const svgRef = useRef<SVGSVGElement>(null);
+
+  const safeCurves = useMemo<ToneCurves>(
+    () => curves || createDefaultToneCurves(),
+    [curves]
+  );
+  const points = safeCurves[channel];
+
+  const pathD = useMemo(() => {
+    const lut = evaluateCurve256(points);
+    const parts: string[] = [];
+    for (let i = 0; i < 256; i += 4) {
+      const x = (i / 255) * 200;
+      const y = (1 - lut[i] / 255) * 116;
+      parts.push(`${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`);
+    }
+    const lastY = (1 - lut[255] / 255) * 116;
+    parts.push(`L200,${lastY.toFixed(1)}`);
+    return parts.join(' ');
+  }, [points]);
+
+  const updateChannelPoints = (nextPts: CurvePoint[]) => {
+    onChange({
+      ...safeCurves,
+      [channel]: nextPts.sort((a, b) => a.x - b.x),
+    });
+  };
+
+  const clientToCurve = (clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return { x: 0.5, y: 0.5 };
+    const rect = svg.getBoundingClientRect();
+    return {
+      x: clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1),
+      y: clamp(1 - (clientY - rect.top) / Math.max(1, rect.height), 0, 1),
+    };
+  };
+
+  const handleSvgMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
+    const pt = clientToCurve(e.clientX, e.clientY);
+    // Avoid adding on top of an existing point
+    if (points.some((p) => Math.hypot(p.x - pt.x, p.y - pt.y) < 0.06)) return;
+    const nextPts = [...points, { x: Number(pt.x.toFixed(3)), y: Number(pt.y.toFixed(3)) }].sort(
+      (a, b) => a.x - b.x
+    );
+    updateChannelPoints(nextPts);
+  };
+
+  const startDragPoint = (e: React.MouseEvent, idx: number) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const isEndpoint = idx === 0 || idx === points.length - 1;
+    const minX = idx === 0 ? 0 : points[idx - 1].x + 0.03;
+    const maxX = idx === points.length - 1 ? 1 : points[idx + 1].x - 0.03;
+
+    const onMove = (ev: MouseEvent) => {
+      const pt = clientToCurve(ev.clientX, ev.clientY);
+      const next = points.map((p, i) =>
+        i === idx
+          ? {
+              x: isEndpoint ? p.x : Number(clamp(pt.x, minX, maxX).toFixed(3)),
+              y: Number(clamp(pt.y, 0, 1).toFixed(3)),
+            }
+          : p
+      );
+      updateChannelPoints(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="scope-tabs">
+          {(
+            [
+              ['master', 'Y'],
+              ['red', 'R'],
+              ['green', 'G'],
+              ['blue', 'B'],
+            ] as const
+          ).map(([ch, label]) => (
+            <button
+              key={ch}
+              type="button"
+              className={`scope-tab-btn ${channel === ch ? 'active' : ''}`}
+              style={{ color: channel === ch ? CHANNEL_COLOR[ch] : undefined, minWidth: 26 }}
+              onClick={() => setChannel(ch)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ width: 20, height: 20 }}
+          title="Reset channel curve"
+          onClick={() => updateChannelPoints([{ x: 0, y: 0 }, { x: 1, y: 1 }])}
+        >
+          <RotateCcw size={11} />
+        </button>
+      </div>
+
+      <svg
+        ref={svgRef}
+        viewBox="0 0 200 116"
+        style={{
+          width: '100%',
+          height: 116,
+          background: '#111116',
+          borderRadius: 6,
+          border: '1px solid var(--border-subtle)',
+          cursor: 'crosshair',
+          display: 'block',
+        }}
+        onMouseDown={handleSvgMouseDown}
+      >
+        {/* Grid lines */}
+        {[29, 58, 87].map((y) => (
+          <line key={`h-${y}`} x1="0" y1={y} x2="200" y2={y} stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+        ))}
+        {[50, 100, 150].map((x) => (
+          <line key={`v-${x}`} x1={x} y1="0" x2={x} y2="116" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+        ))}
+        {/* Identity diagonal */}
+        <line x1="0" y1="116" x2="200" y2="0" stroke="rgba(255,255,255,0.12)" strokeDasharray="3 3" strokeWidth="1" />
+
+        {/* Evaluated Monotone Cubic Spline Curve */}
+        <path d={pathD} fill="none" stroke={CHANNEL_COLOR[channel]} strokeWidth="2" />
+
+        {/* Interactive Control Points */}
+        {points.map((pt, idx) => (
+          <circle
+            key={idx}
+            cx={pt.x * 200}
+            cy={(1 - pt.y) * 116}
+            r={4.2}
+            fill="#15151c"
+            stroke={CHANNEL_COLOR[channel]}
+            strokeWidth="1.8"
+            style={{ cursor: 'grab' }}
+            onMouseDown={(e) => startDragPoint(e, idx)}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              if (idx > 0 && idx < points.length - 1) {
+                updateChannelPoints(points.filter((_, i) => i !== idx));
+              }
+            }}
+          />
+        ))}
+      </svg>
     </div>
   );
 }

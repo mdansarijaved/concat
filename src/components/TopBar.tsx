@@ -38,6 +38,9 @@ interface TopBarProps {
   onFitTimeline: () => void;
   onChangeFps: (fps: number) => void;
   onOpenCommandPalette: () => void;
+  onOpenShortcuts: () => void;
+  onExportProjectJson: () => void;
+  onImportProjectJson: () => void;
 }
 
 type OpenMenu = 'file' | 'edit' | 'view' | 'layout' | 'settings' | null;
@@ -72,6 +75,9 @@ export function TopBar({
   onFitTimeline,
   onChangeFps,
   onOpenCommandPalette,
+  onOpenShortcuts,
+  onExportProjectJson,
+  onImportProjectJson,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -137,6 +143,25 @@ export function TopBar({
                 >
                   <span>New Timeline Sequence</span>
                   <span className="dropdown-shortcut">⌘N</span>
+                </button>
+                <div className="dropdown-divider" />
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onExportProjectJson();
+                  }}
+                >
+                  <span>Save Project File (.json)</span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onImportProjectJson();
+                  }}
+                >
+                  <span>Open Project File…</span>
                 </button>
                 <div className="dropdown-divider" />
                 <button
@@ -303,6 +328,16 @@ export function TopBar({
                 >
                   <span>Command Palette…</span>
                   <span className="dropdown-shortcut">⌘K</span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenShortcuts();
+                  }}
+                >
+                  <span>Keyboard Shortcuts</span>
+                  <span className="dropdown-shortcut">?</span>
                 </button>
               </div>
             )}

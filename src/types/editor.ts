@@ -1,3 +1,5 @@
+import type { ToneCurves } from '../engine/toneCurve';
+
 export type MediaKind = 'video' | 'audio' | 'image';
 export type MediaSubCategory = 'all' | 'video' | 'audio' | 'images' | 'speech' | 'processed';
 export type LeftTabId = 'media' | 'text' | 'transitions' | 'effects' | 'filters' | 'templates';
@@ -25,7 +27,12 @@ export type EffectPresetId =
   | 'vignette'
   | 'high-contrast'
   | 'pastel'
-  | 'golden-hour';
+  | 'golden-hour'
+  | 'kodak-2383'
+  | 'fuji-eterna'
+  | 'teal-orange'
+  | 'bleach-bypass'
+  | 'cyberpunk';
 
 export type EasingType = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'spring';
 
@@ -92,6 +99,24 @@ export interface TextStyle {
   lineHeight: number;
 }
 
+export type BlendMode = 'normal' | 'screen' | 'multiply' | 'overlay' | 'add';
+
+export interface CropProps {
+  top: number; // 0..45 (%)
+  right: number;
+  bottom: number;
+  left: number;
+  radius: number; // 0..50 (%)
+}
+
+export interface ChromaKeyProps {
+  enabled: boolean;
+  color: string; // e.g. '#00d26a'
+  similarity: number; // 0..100
+  smoothness: number; // 0..100
+  spill: number; // 0..100
+}
+
 export interface TransformProps {
   x: number; // normalized offset from center (-0.5..0.5)
   y: number; // normalized offset from center (-0.5..0.5)
@@ -100,6 +125,9 @@ export interface TransformProps {
   opacity: number; // 0..100
   flipH?: boolean;
   flipV?: boolean;
+  fitMode?: 'cover' | 'contain';
+  blendMode?: BlendMode;
+  crop?: CropProps;
 }
 
 export interface EffectProps {
@@ -123,6 +151,14 @@ export interface EffectProps {
   lift?: [number, number, number]; // -0.5..0.5 RGB
   gamma?: [number, number, number]; // -0.5..0.5 RGB
   gain?: [number, number, number]; // -0.5..0.5 RGB
+  curves?: ToneCurves;
+}
+
+export interface AudioEqProps {
+  low: number; // -12..12 dB
+  mid: number; // -12..12 dB
+  high: number; // -12..12 dB
+  compressor: boolean;
 }
 
 export interface AudioProps {
@@ -132,6 +168,7 @@ export interface AudioProps {
   muted: boolean;
   speed: number; // 0.25..4
   noiseReduction?: boolean;
+  eq?: AudioEqProps;
 }
 
 export interface ClipTransition {
@@ -153,6 +190,7 @@ export interface TimelineClip {
   text?: string;
   textStyle?: TextStyle;
   transform?: TransformProps;
+  chromaKey?: ChromaKeyProps;
   effect?: EffectProps;
   audio?: AudioProps;
   transitionIn?: ClipTransition;

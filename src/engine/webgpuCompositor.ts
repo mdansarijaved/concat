@@ -17,15 +17,31 @@ import { evaluateClipEffectIntensity, evaluateClipTransform } from './keyframes'
 import { aggregateEffectsAtTime, applyGradeToPixelBuffer } from './gradeUtils';
 import { WebGL2Compositor } from './webgl2Compositor';
 
+function parseHexColorRgb(hex: string): [number, number, number] {
+  const clean = (hex || '#00d26a').replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0');
+  const n = parseInt(full.slice(0, 6), 16);
+  if (Number.isNaN(n)) return [0, 0.82, 0.42];
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
 // ============================================================================
-// WGSL SHADER 1: Multi-Layer Affine Transform & GPU Transition Shader
-// Supports standard GPUTexture & zero-copy GPUExternalTexture (4K60 Video)
+// WGSL SHADER 1: Multi-Layer Transform, Crop/Radius, Chroma Key & Transitions
 // ============================================================================
 const LAYER_SHADER_HEADER = /* wgsl */ `
 struct LayerUniforms {
+  // x: centerX, y: centerY, z: scaleX, w: scaleY
   transform0: vec4<f32>,
+  // x: rotRad, y: opacity, z: flipH, w: flipV
   transform1: vec4<f32>,
+  // x: wipeFrac, y: dipDark, z: blurAmt, w: canvasAspect
   transition: vec4<f32>,
+  // x: cropLeft, y: cropTop, z: cropRight, w: cropBottom (0..0.45)
+  crop: vec4<f32>,
+  // x: keyR, y: keyG, z: keyB, w: keyEnabled (0 or 1)
+  chroma0: vec4<f32>,
+  // x: similarity, y: smoothness, z: spill, w: cornerRadius (0..0.5)
+  chroma1: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: LayerUniforms;
@@ -69,6 +85,59 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VSOut {
   out.screenUv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
   return out;
 }
+
+fn applyCropAndChroma(inCol: vec4<f32>, uv: vec2<f32>, screenUv: vec2<f32>) -> vec4<f32> {
+  // Crop bounds
+  let cL = u.crop.x;
+  let cT = u.crop.y;
+  let cR = 1.0 - u.crop.z;
+  let cB = 1.0 - u.crop.w;
+  if (uv.x < cL || uv.x > cR || uv.y < cT || uv.y > cB || screenUv.x > u.transition.x) {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  }
+
+  var alpha = inCol.a * u.transform1.y;
+  var rgb = inCol.rgb * (1.0 - clamp(u.transition.y, 0.0, 1.0));
+
+  // Smooth rounded corner mask inside cropped rectangle
+  let rad = u.chroma1.w;
+  if (rad > 0.002) {
+    let boxW = max(0.01, cR - cL);
+    let boxH = max(0.01, cB - cT);
+    let localUv = vec2<f32>((uv.x - cL) / boxW, (uv.y - cT) / boxH) - vec2<f32>(0.5);
+    let halfExt = vec2<f32>(0.5 - rad, 0.5 - rad);
+    let d = length(max(abs(localUv) - halfExt, vec2<f32>(0.0))) - rad;
+    alpha *= 1.0 - smoothstep(-0.006, 0.006, d);
+  }
+
+  // Real-time GPU Chroma Key (YCbCr chroma distance + green/blue spill suppression)
+  if (u.chroma0.w > 0.5) {
+    let kRgb = u.chroma0.xyz;
+    let yP = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+    let cbP = (rgb.b - yP) * 0.564;
+    let crP = (rgb.r - yP) * 0.713;
+
+    let yK = 0.299 * kRgb.r + 0.587 * kRgb.g + 0.114 * kRgb.b;
+    let cbK = (kRgb.b - yK) * 0.564;
+    let crK = (kRgb.r - yK) * 0.713;
+
+    let dist = distance(vec2<f32>(cbP, crP), vec2<f32>(cbK, crK));
+    let sim = u.chroma1.x;
+    let sm = max(0.01, u.chroma1.y);
+    let keyMask = smoothstep(sim, sim + sm, dist);
+    alpha *= keyMask;
+
+    // Despill edges
+    let spillAmt = u.chroma1.z;
+    if (spillAmt > 0.01) {
+      let spillFactor = (1.0 - smoothstep(sim, sim + sm * 2.2, dist)) * spillAmt;
+      let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+      rgb = mix(rgb, vec3<f32>(luma), clamp(spillFactor, 0.0, 0.85));
+    }
+  }
+
+  return vec4<f32>(rgb, alpha);
+}
 `;
 
 const LAYER_2D_WGSL =
@@ -78,27 +147,26 @@ const LAYER_2D_WGSL =
 
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
-  if (in.screenUv.x > u.transition.x) { discard; }
-
   let blurAmt = u.transition.z;
-  var col = textureSample(layerTex, texSampler, in.uv);
+  var col = textureSampleLevel(layerTex, texSampler, in.uv, 0.0);
 
   if (blurAmt > 0.0005) {
     var acc = col * 0.24;
     let o = blurAmt;
-    acc += textureSample(layerTex, texSampler, in.uv + vec2<f32>( o,  0.0)) * 0.12;
-    acc += textureSample(layerTex, texSampler, in.uv + vec2<f32>(-o,  0.0)) * 0.12;
-    acc += textureSample(layerTex, texSampler, in.uv + vec2<f32>(0.0,  o)) * 0.12;
-    acc += textureSample(layerTex, texSampler, in.uv + vec2<f32>(0.0, -o)) * 0.12;
-    acc += textureSample(layerTex, texSampler, in.uv + vec2<f32>( o,  o)) * 0.07;
-    acc += textureSample(layerTex, texSampler, in.uv + vec2<f32>(-o,  o)) * 0.07;
-    acc += textureSample(layerTex, texSampler, in.uv + vec2<f32>( o, -o)) * 0.07;
-    acc += textureSample(layerTex, texSampler, in.uv + vec2<f32>(-o, -o)) * 0.07;
+    acc += textureSampleLevel(layerTex, texSampler, in.uv + vec2<f32>( o,  0.0), 0.0) * 0.12;
+    acc += textureSampleLevel(layerTex, texSampler, in.uv + vec2<f32>(-o,  0.0), 0.0) * 0.12;
+    acc += textureSampleLevel(layerTex, texSampler, in.uv + vec2<f32>(0.0,  o), 0.0) * 0.12;
+    acc += textureSampleLevel(layerTex, texSampler, in.uv + vec2<f32>(0.0, -o), 0.0) * 0.12;
+    acc += textureSampleLevel(layerTex, texSampler, in.uv + vec2<f32>( o,  o), 0.0) * 0.07;
+    acc += textureSampleLevel(layerTex, texSampler, in.uv + vec2<f32>(-o,  o), 0.0) * 0.07;
+    acc += textureSampleLevel(layerTex, texSampler, in.uv + vec2<f32>( o, -o), 0.0) * 0.07;
+    acc += textureSampleLevel(layerTex, texSampler, in.uv + vec2<f32>(-o, -o), 0.0) * 0.07;
     col = acc;
   }
 
-  let dip = clamp(u.transition.y, 0.0, 1.0);
-  return vec4<f32>(col.rgb * (1.0 - dip), col.a * u.transform1.y);
+  let res = applyCropAndChroma(col, in.uv, in.screenUv);
+  if (res.a <= 0.001) { discard; }
+  return res;
 }
 `;
 
@@ -109,8 +177,6 @@ const LAYER_EXTERNAL_WGSL =
 
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
-  if (in.screenUv.x > u.transition.x) { discard; }
-
   let blurAmt = u.transition.z;
   var col = textureSampleBaseClampToEdge(layerTex, texSampler, in.uv);
 
@@ -124,13 +190,14 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     col = acc;
   }
 
-  let dip = clamp(u.transition.y, 0.0, 1.0);
-  return vec4<f32>(col.rgb * (1.0 - dip), col.a * u.transform1.y);
+  let res = applyCropAndChroma(col, in.uv, in.screenUv);
+  if (res.a <= 0.001) { discard; }
+  return res;
 }
 `;
 
 // ============================================================================
-// WGSL SHADER 2: 4K60 Pro Color Grading, 3-Way Wheels, Sharpen, Bloom, VHS, Grain
+// WGSL SHADER 2: 4K60 Pro Color Grading + 256-entry RGB Curve LUT + Post FX
 // ============================================================================
 const POST_GRADE_WGSL = /* wgsl */ `
 struct GradeUniforms {
@@ -142,11 +209,13 @@ struct GradeUniforms {
   gammaGuide: vec4<f32>,
   gainInvW: vec4<f32>,
   texelInfo: vec4<f32>, // invH, width, height, splitCompareX
+  curveInfo: vec4<f32>, // x: curveStrength (0..1), yzw: pad
 };
 
 @group(0) @binding(0) var<uniform> g: GradeUniforms;
 @group(0) @binding(1) var sceneSampler: sampler;
 @group(0) @binding(2) var sceneTex: texture_2d<f32>;
+@group(0) @binding(3) var curveLutTex: texture_2d<f32>;
 
 struct VSOut {
   @builtin(position) pos: vec4<f32>,
@@ -183,7 +252,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let splitX = g.texelInfo.w;
 
   if (splitX > 0.01 && uv.x < splitX) {
-    var raw = textureSample(sceneTex, sceneSampler, uv).rgb;
+    var raw = textureSampleLevel(sceneTex, sceneSampler, uv, 0.0).rgb;
     if (abs(uv.x - splitX) < texel.x * 1.6) {
       raw = vec3<f32>(0.72, 0.66, 1.0);
     }
@@ -199,43 +268,43 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   var rgb: vec3<f32>;
   if (ca > 0.0002) {
     let dir = (uv - vec2<f32>(0.5, 0.5)) * ca;
-    let r = textureSample(sceneTex, sceneSampler, clamp(uv + dir, vec2<f32>(0.0), vec2<f32>(1.0))).r;
-    let gr = textureSample(sceneTex, sceneSampler, uv).g;
-    let b = textureSample(sceneTex, sceneSampler, clamp(uv - dir, vec2<f32>(0.0), vec2<f32>(1.0))).b;
+    let r = textureSampleLevel(sceneTex, sceneSampler, clamp(uv + dir, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).r;
+    let gr = textureSampleLevel(sceneTex, sceneSampler, uv, 0.0).g;
+    let b = textureSampleLevel(sceneTex, sceneSampler, clamp(uv - dir, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).b;
     rgb = vec3<f32>(r, gr, b);
   } else {
-    rgb = textureSample(sceneTex, sceneSampler, uv).rgb;
+    rgb = textureSampleLevel(sceneTex, sceneSampler, uv, 0.0).rgb;
   }
 
   if (g.p2.w > 0.08) {
     let stepUv = texel * g.p2.w * 1.4;
     var acc = rgb * 0.24;
-    acc += textureSample(sceneTex, sceneSampler, uv + vec2<f32>( stepUv.x, 0.0)).rgb * 0.12;
-    acc += textureSample(sceneTex, sceneSampler, uv + vec2<f32>(-stepUv.x, 0.0)).rgb * 0.12;
-    acc += textureSample(sceneTex, sceneSampler, uv + vec2<f32>(0.0,  stepUv.y)).rgb * 0.12;
-    acc += textureSample(sceneTex, sceneSampler, uv + vec2<f32>(0.0, -stepUv.y)).rgb * 0.12;
-    acc += textureSample(sceneTex, sceneSampler, uv + vec2<f32>( stepUv.x,  stepUv.y)).rgb * 0.07;
-    acc += textureSample(sceneTex, sceneSampler, uv + vec2<f32>(-stepUv.x,  stepUv.y)).rgb * 0.07;
-    acc += textureSample(sceneTex, sceneSampler, uv + vec2<f32>( stepUv.x, -stepUv.y)).rgb * 0.07;
-    acc += textureSample(sceneTex, sceneSampler, uv + vec2<f32>(-stepUv.x, -stepUv.y)).rgb * 0.07;
+    acc += textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>( stepUv.x, 0.0), 0.0).rgb * 0.12;
+    acc += textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>(-stepUv.x, 0.0), 0.0).rgb * 0.12;
+    acc += textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>(0.0,  stepUv.y), 0.0).rgb * 0.12;
+    acc += textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>(0.0, -stepUv.y), 0.0).rgb * 0.12;
+    acc += textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>( stepUv.x,  stepUv.y), 0.0).rgb * 0.07;
+    acc += textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>(-stepUv.x,  stepUv.y), 0.0).rgb * 0.07;
+    acc += textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>( stepUv.x, -stepUv.y), 0.0).rgb * 0.07;
+    acc += textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>(-stepUv.x, -stepUv.y), 0.0).rgb * 0.07;
     rgb = acc;
   }
 
   if (g.p2.y > 0.01) {
-    let s1 = textureSample(sceneTex, sceneSampler, uv + vec2<f32>(texel.x, 0.0)).rgb;
-    let s2 = textureSample(sceneTex, sceneSampler, uv - vec2<f32>(texel.x, 0.0)).rgb;
-    let s3 = textureSample(sceneTex, sceneSampler, uv + vec2<f32>(0.0, texel.y)).rgb;
-    let s4 = textureSample(sceneTex, sceneSampler, uv - vec2<f32>(0.0, texel.y)).rgb;
+    let s1 = textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>(texel.x, 0.0), 0.0).rgb;
+    let s2 = textureSampleLevel(sceneTex, sceneSampler, uv - vec2<f32>(texel.x, 0.0), 0.0).rgb;
+    let s3 = textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>(0.0, texel.y), 0.0).rgb;
+    let s4 = textureSampleLevel(sceneTex, sceneSampler, uv - vec2<f32>(0.0, texel.y), 0.0).rgb;
     let avg = (s1 + s2 + s3 + s4) * 0.25;
     rgb = rgb + (rgb - avg) * (g.p2.y * 1.6);
   }
 
   if (g.p3.w > 0.01) {
     let bStep = texel * 6.5;
-    var bloom = textureSample(sceneTex, sceneSampler, uv + vec2<f32>( bStep.x,  bStep.y)).rgb;
-    bloom += textureSample(sceneTex, sceneSampler, uv + vec2<f32>(-bStep.x,  bStep.y)).rgb;
-    bloom += textureSample(sceneTex, sceneSampler, uv + vec2<f32>( bStep.x, -bStep.y)).rgb;
-    bloom += textureSample(sceneTex, sceneSampler, uv + vec2<f32>(-bStep.x, -bStep.y)).rgb;
+    var bloom = textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>( bStep.x,  bStep.y), 0.0).rgb;
+    bloom += textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>(-bStep.x,  bStep.y), 0.0).rgb;
+    bloom += textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>( bStep.x, -bStep.y), 0.0).rgb;
+    bloom += textureSampleLevel(sceneTex, sceneSampler, uv + vec2<f32>(-bStep.x, -bStep.y), 0.0).rgb;
     bloom *= 0.25;
     let hiMask = smoothstep(0.45, 1.0, dot(bloom, vec3<f32>(0.2126, 0.7152, 0.0722)));
     rgb = 1.0 - (1.0 - rgb) * (1.0 - bloom * hiMask * g.p3.w * 0.52);
@@ -281,6 +350,16 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     rgb = mix(vec3<f32>(luma2), rgb, 1.0 + vibBoost);
   }
 
+  // 256-entry GPU 1D RGB Tone Curve LUT Lookup!
+  let cStrength = g.curveInfo.x;
+  if (cStrength > 0.005) {
+    let cl = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let cr = textureSampleLevel(curveLutTex, sceneSampler, vec2<f32>(cl.r, 0.5), 0.0).r;
+    let cg = textureSampleLevel(curveLutTex, sceneSampler, vec2<f32>(cl.g, 0.5), 0.0).g;
+    let cb = textureSampleLevel(curveLutTex, sceneSampler, vec2<f32>(cl.b, 0.5), 0.0).b;
+    rgb = mix(rgb, vec3<f32>(cr, cg, cb), cStrength);
+  }
+
   if (g.p3.z > 0.01) {
     let scan = sin(in.pos.y * 1.65) * 0.5 + 0.5;
     rgb *= 1.0 - (0.16 * g.p3.z * scan);
@@ -305,15 +384,15 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     let py = in.pos.y;
     let w = g.texelInfo.y;
     let h = g.texelInfo.z;
-    let onOuter =
-      (abs(uv.x - 0.05) < texel.x * 1.3 || abs(uv.x - 0.95) < texel.x * 1.3) && (uv.y >= 0.05 && uv.y <= 0.95) ||
-      (abs(uv.y - 0.05) < texel.y * 1.3 || abs(uv.y - 0.95) < texel.y * 1.3) && (uv.x >= 0.05 && uv.x <= 0.95);
-    let onInner =
-      (abs(uv.x - 0.10) < texel.x * 1.1 || abs(uv.x - 0.90) < texel.x * 1.1) && (uv.y >= 0.10 && uv.y <= 0.90) ||
-      (abs(uv.y - 0.10) < texel.y * 1.1 || abs(uv.y - 0.90) < texel.y * 1.1) && (uv.x >= 0.10 && uv.x <= 0.90);
-    let onCross =
-      (abs(px - w * 0.5) < 1.0 && abs(py - h * 0.5) < 16.0) ||
-      (abs(py - h * 0.5) < 1.0 && abs(px - w * 0.5) < 16.0);
+    let onOuterV = (abs(uv.x - 0.05) < texel.x * 1.3 || abs(uv.x - 0.95) < texel.x * 1.3) && (uv.y >= 0.05 && uv.y <= 0.95);
+    let onOuterH = (abs(uv.y - 0.05) < texel.y * 1.3 || abs(uv.y - 0.95) < texel.y * 1.3) && (uv.x >= 0.05 && uv.x <= 0.95);
+    let onOuter = onOuterV || onOuterH;
+    let onInnerV = (abs(uv.x - 0.10) < texel.x * 1.1 || abs(uv.x - 0.90) < texel.x * 1.1) && (uv.y >= 0.10 && uv.y <= 0.90);
+    let onInnerH = (abs(uv.y - 0.10) < texel.y * 1.1 || abs(uv.y - 0.90) < texel.y * 1.1) && (uv.x >= 0.10 && uv.x <= 0.90);
+    let onInner = onInnerV || onInnerH;
+    let onCrossV = abs(px - w * 0.5) < 1.0 && abs(py - h * 0.5) < 16.0;
+    let onCrossH = abs(py - h * 0.5) < 1.0 && abs(px - w * 0.5) < 16.0;
+    let onCross = onCrossV || onCrossH;
     if (onOuter) {
       rgb = mix(rgb, vec3<f32>(0.545, 0.486, 0.965), 0.55);
     } else if (onInner || onCross) {
@@ -330,13 +409,6 @@ interface CachedGpuTexture {
   width: number;
   height: number;
   hash: string;
-}
-
-export interface ScopeHistogramData {
-  luma: number[];
-  red: number[];
-  green: number[];
-  blue: number[];
 }
 
 function drawRoundedRectPath(
@@ -373,6 +445,8 @@ export class HybridCompositor {
   private gradeUniformBuf: GPUBuffer | null = null;
   private layerUniformPool: GPUBuffer[] = [];
   private sceneTexture: GPUTexture | null = null;
+  private curveLutTexture: GPUTexture | null = null;
+  private lastCurveHash = '';
   private sceneWidth = 0;
   private sceneHeight = 0;
   private imageTexCache = new Map<string, CachedGpuTexture>();
@@ -385,6 +459,7 @@ export class HybridCompositor {
 
   // Tier 3: Canvas 2D
   private ctx2d: CanvasRenderingContext2D | null = null;
+  private initialized = false;
   private disposed = false;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -400,7 +475,6 @@ export class HybridCompositor {
   }
 
   async init(preferGPU = true): Promise<{ backend: RenderBackend; adapterName: string }> {
-    // Tier 1: Try WebGPU WGSL
     if (preferGPU && typeof navigator !== 'undefined' && navigator.gpu) {
       try {
         const adapter = await navigator.gpu.requestAdapter({
@@ -428,15 +502,22 @@ export class HybridCompositor {
               'WebGPU Hardware GPU';
 
             this.setupWebGPUPipelines(device, format);
+            (
+              device as unknown as {
+                addEventListener?: (e: string, cb: (ev: { error?: { message?: string } }) => void) => void;
+              }
+            ).addEventListener?.('uncapturederror', (ev) => {
+              console.error('[WebGPU Error]', ev.error?.message || ev);
+            });
+            this.initialized = true;
             return { backend: this.backend, adapterName: this.adapterName };
           }
         }
       } catch {
-        // Fall through to Tier 2 WebGL2
+        // Fall through to WebGL2
       }
     }
 
-    // Tier 2: Try WebGL2 GLSL 300 es (1:1 shader parity!)
     if (preferGPU) {
       try {
         const gl = this.canvas.getContext('webgl2', {
@@ -449,17 +530,18 @@ export class HybridCompositor {
           this.webgl2 = new WebGL2Compositor(gl);
           this.backend = 'webgl2';
           this.adapterName = this.webgl2.rendererName;
+          this.initialized = true;
           return { backend: this.backend, adapterName: this.adapterName };
         }
       } catch {
-        // Fall through to Tier 3 Canvas 2D
+        // Fall through to Canvas 2D
       }
     }
 
-    // Tier 3: Canvas 2D Software Fallback
     this.backend = 'canvas2d';
     this.adapterName = 'Canvas 2D Compositor';
     this.ctx2d = this.canvas.getContext('2d', { alpha: false });
+    this.initialized = true;
     return { backend: this.backend, adapterName: this.adapterName };
   }
 
@@ -514,8 +596,15 @@ export class HybridCompositor {
 
     this.gradeUniformBuf = device.createBuffer({
       label: 'GradeUniforms',
-      size: 128,
+      size: 144, // 9 * vec4<f32> = 144 bytes
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+
+    this.curveLutTexture = device.createTexture({
+      label: 'CurveLut256x1',
+      size: [256, 1],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
 
     this.layerUniformPool = [];
@@ -523,7 +612,7 @@ export class HybridCompositor {
       this.layerUniformPool.push(
         device.createBuffer({
           label: `LayerUniform_${i}`,
-          size: 48,
+          size: 96, // 6 * vec4<f32> = 96 bytes
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         })
       );
@@ -667,8 +756,9 @@ export class HybridCompositor {
     sequence: Sequence,
     currentTime: number,
     mediaMap: Map<string, MediaItem>,
-    options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean }
+    options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean; splitPosition?: number }
   ): number {
+    if (!this.initialized || this.disposed) return 0;
     const t0 = performance.now();
 
     if (this.canvas.width !== width || this.canvas.height !== height) {
@@ -697,7 +787,8 @@ export class HybridCompositor {
       this.layerExtPipeline &&
       this.postGradePipeline &&
       this.textOverlayPipeline &&
-      this.gradeUniformBuf
+      this.gradeUniformBuf &&
+      this.curveLutTexture
     ) {
       this.renderWebGPU(width, height, sequence, currentTime, mediaMap, grade, options);
     } else if (this.backend === 'webgl2' && this.webgl2) {
@@ -730,14 +821,25 @@ export class HybridCompositor {
     currentTime: number,
     mediaMap: Map<string, MediaItem>,
     grade: ReturnType<typeof aggregateEffectsAtTime>,
-    options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean }
+    options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean; splitPosition?: number }
   ) {
     const device = this.device!;
     const gpuCtx = this.gpuCtx!;
     const sampler = this.sampler!;
 
     this.ensureSceneTexture(width, height);
-    if (!this.sceneTexture) return;
+    if (!this.sceneTexture || !this.curveLutTexture) return;
+
+    // Upload 256x1 RGBA8 Tone Curve LUT only when curve changes
+    if (this.lastCurveHash !== grade.curveHash) {
+      device.queue.writeTexture(
+        { texture: this.curveLutTexture },
+        grade.curveLut,
+        { bytesPerRow: 256 * 4, rowsPerImage: 1 },
+        [256, 1, 1]
+      );
+      this.lastCurveHash = grade.curveHash;
+    }
 
     const visibleTrackIds = new Set(sequence.tracks.filter((t) => !t.hidden).map((t) => t.id));
     const trackOrder = new Map<string, number>();
@@ -763,7 +865,7 @@ export class HybridCompositor {
     const canvasAspect = width / Math.max(1, height);
     let uniformCursor = 0;
 
-    // PASS 1: Composite Video/Image layers into sceneTexture
+    // PASS 1: Composite Video / Image layers into sceneTexture
     const scenePass = encoder.beginRenderPass({
       colorAttachments: [
         {
@@ -858,24 +960,27 @@ export class HybridCompositor {
       }
 
       const srcAspect = srcW / Math.max(1, srcH);
-      const fitScaleX = srcAspect > canvasAspect ? srcAspect / canvasAspect : 1;
-      const fitScaleY = srcAspect > canvasAspect ? 1 : canvasAspect / srcAspect;
+      const isContain = tr.fitMode === 'contain';
+      const fitScaleX = isContain
+        ? srcAspect > canvasAspect ? 1 : srcAspect / canvasAspect
+        : srcAspect > canvasAspect ? srcAspect / canvasAspect : 1;
+      const fitScaleY = isContain
+        ? srcAspect > canvasAspect ? canvasAspect / srcAspect : 1
+        : srcAspect > canvasAspect ? 1 : canvasAspect / srcAspect;
       const userScale = (tr.scale / 100) * transScaleMul;
+
+      const crop = tr.crop || { top: 0, right: 0, bottom: 0, left: 0, radius: 0 };
+      const ck = clip.chromaKey;
+      const [kr, kg, kb] = parseHexColorRgb(ck?.color || '#00d26a');
 
       const uBuf = this.layerUniformPool[uniformCursor++];
       const data = new Float32Array([
-        tr.x * 2 + transOffsetX,
-        -(tr.y * 2),
-        fitScaleX * userScale,
-        fitScaleY * userScale,
-        -(tr.rotation * Math.PI) / 180,
-        clamp((tr.opacity ?? 100) / 100, 0, 1) * transAlpha,
-        tr.flipH ? -1 : 1,
-        tr.flipV ? -1 : 1,
-        wipeFraction,
-        dipDarkness,
-        transBlur,
-        canvasAspect,
+        tr.x * 2 + transOffsetX, -(tr.y * 2), fitScaleX * userScale, fitScaleY * userScale,
+        -(tr.rotation * Math.PI) / 180, clamp((tr.opacity ?? 100) / 100, 0, 1) * transAlpha, tr.flipH ? -1 : 1, tr.flipV ? -1 : 1,
+        wipeFraction, dipDarkness, transBlur, canvasAspect,
+        clamp(crop.left / 100, 0, 0.45), clamp(crop.top / 100, 0, 0.45), clamp(crop.right / 100, 0, 0.45), clamp(crop.bottom / 100, 0, 0.45),
+        kr, kg, kb, ck?.enabled ? 1 : 0,
+        clamp((ck?.similarity ?? 34) / 100, 0.02, 0.85), clamp((ck?.smoothness ?? 14) / 100, 0.01, 0.5), clamp((ck?.spill ?? 45) / 100, 0, 1), clamp(crop.radius / 100, 0, 0.5),
       ]);
       device.queue.writeBuffer(uBuf, 0, data);
 
@@ -908,7 +1013,7 @@ export class HybridCompositor {
 
     scenePass.end();
 
-    // PASS 2 & 3: Pro Color Grade Shader + Crisp Text Overlays -> Swapchain
+    // PASS 2 & 3: Pro Color Grade Shader + 256-entry Curve LUT + Crisp Text Overlays
     const gradeData = new Float32Array([
       grade.brightness, grade.contrast, grade.saturation, grade.vibrance,
       grade.exposure, grade.temperature, grade.tint, grade.highlights,
@@ -917,7 +1022,8 @@ export class HybridCompositor {
       grade.lift[0], grade.lift[1], grade.lift[2], currentTime,
       grade.gamma[0], grade.gamma[1], grade.gamma[2], options?.safeGuides ? 1 : 0,
       grade.gain[0], grade.gain[1], grade.gain[2], 1 / Math.max(1, width),
-      1 / Math.max(1, height), width, height, options?.splitCompare ? 0.5 : 0.0,
+      1 / Math.max(1, height), width, height, options?.splitCompare ? (options.splitPosition ?? 0.5) : 0.0,
+      grade.curveStrength, 0, 0, 0,
     ]);
     device.queue.writeBuffer(this.gradeUniformBuf!, 0, gradeData);
 
@@ -939,6 +1045,7 @@ export class HybridCompositor {
         { binding: 0, resource: { buffer: this.gradeUniformBuf! } },
         { binding: 1, resource: sampler },
         { binding: 2, resource: this.sceneTexture.createView() },
+        { binding: 3, resource: this.curveLutTexture.createView() },
       ],
     });
     finalPass.setPipeline(this.postGradePipeline!);
@@ -960,6 +1067,9 @@ export class HybridCompositor {
         tr.x * 2, -(tr.y * 2), scaleX, scaleY,
         -(tr.rotation * Math.PI) / 180, clamp((tr.opacity ?? 100) / 100, 0, 1), 1, 1,
         1.05, 0, 0, canvasAspect,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
       ]);
       device.queue.writeBuffer(uBuf, 0, data);
 
@@ -985,6 +1095,7 @@ export class HybridCompositor {
     this.webgl2?.dispose();
     this.webgl2 = null;
     this.sceneTexture?.destroy();
+    this.curveLutTexture?.destroy();
     this.imageTexCache.forEach((v) => v.texture.destroy());
     this.imageTexCache.clear();
     this.textTexCache.forEach((v) => v.texture.destroy());
@@ -997,21 +1108,15 @@ export class HybridCompositor {
   }
 }
 
-// Live RGB + Luma Scope Sampler (uses exact GPU color grading parity!)
+// Graded Scope Pixel Buffer Sampler (powers Histogram, RGB Parade & Vectorscope!)
 let scopeCanvas: HTMLCanvasElement | null = null;
 
-export function sampleLiveHistogram(
+export function sampleGradedScopePixels(
   sequence: Sequence,
   currentTime: number,
   mediaMap: Map<string, MediaItem>
-): ScopeHistogramData {
-  const bins = 32;
-  const luma = new Array<number>(bins).fill(0);
-  const red = new Array<number>(bins).fill(0);
-  const green = new Array<number>(bins).fill(0);
-  const blue = new Array<number>(bins).fill(0);
-
-  if (typeof document === 'undefined') return { luma, red, green, blue };
+): ImageData | null {
+  if (typeof document === 'undefined') return null;
 
   if (!scopeCanvas) {
     scopeCanvas = document.createElement('canvas');
@@ -1019,9 +1124,8 @@ export function sampleLiveHistogram(
     scopeCanvas.height = 54;
   }
   const ctx = scopeCanvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return { luma, red, green, blue };
+  if (!ctx) return null;
 
-  // Render ungraded visual scene to 96x54, then apply exact GPU grade math for true scope accuracy!
   const visibleTrackIds = new Set(sequence.tracks.filter((t) => !t.hidden).map((t) => t.id));
   const activeEffects = sequence.clips.filter(
     (c) =>
@@ -1041,34 +1145,5 @@ export function sampleLiveHistogram(
   renderCanvas2DFrame(ctx, 96, 54, ungradedSeq, currentTime, mediaMap);
   const img = ctx.getImageData(0, 0, 96, 54);
   applyGradeToPixelBuffer(img.data, grade);
-  const imgData = img.data;
-
-  let maxVal = 1;
-  for (let i = 0; i < imgData.length; i += 4) {
-    const r = imgData[i];
-    const g = imgData[i + 1];
-    const b = imgData[i + 2];
-    const y = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
-    const rb = Math.min(bins - 1, r >> 3);
-    const gb = Math.min(bins - 1, g >> 3);
-    const bb = Math.min(bins - 1, b >> 3);
-    const yb = Math.min(bins - 1, y >> 3);
-    red[rb]++;
-    green[gb]++;
-    blue[bb]++;
-    luma[yb]++;
-    if (luma[yb] > maxVal) maxVal = luma[yb];
-    if (red[rb] > maxVal) maxVal = red[rb];
-    if (green[gb] > maxVal) maxVal = green[gb];
-    if (blue[bb] > maxVal) maxVal = blue[bb];
-  }
-
-  for (let i = 0; i < bins; i++) {
-    luma[i] = Math.min(1, luma[i] / maxVal);
-    red[i] = Math.min(1, red[i] / maxVal);
-    green[i] = Math.min(1, green[i] / maxVal);
-    blue[i] = Math.min(1, blue[i] / maxVal);
-  }
-
-  return { luma, red, green, blue };
+  return img;
 }

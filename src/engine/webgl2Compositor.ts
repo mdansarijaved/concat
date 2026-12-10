@@ -110,6 +110,7 @@ const POST_FS = `#version 300 es
 precision highp float;
 
 uniform sampler2D u_scene;
+uniform sampler2D u_curveLut;
 uniform vec4 u_p0; // brightness, contrast, saturation, vibrance
 uniform vec4 u_p1; // exposure, temperature, tint, highlights
 uniform vec4 u_p2; // shadows, sharpen, chromatic, blurPx
@@ -118,6 +119,7 @@ uniform vec4 u_liftTime; // lift.rgb, timeSec
 uniform vec4 u_gammaGuide; // gamma.rgb, safeGuides
 uniform vec4 u_gainInvW; // gain.rgb, invW
 uniform vec4 u_texelInfo; // invH, width, height, splitCompare
+uniform float u_curveStrength;
 
 in vec2 v_uv;
 out vec4 fragColor;
@@ -246,6 +248,15 @@ void main() {
     rgb = mix(vec3(luma2), rgb, 1.0 + vibBoost);
   }
 
+  // 256-entry RGB Tone Curve LUT Lookup
+  if (u_curveStrength > 0.005) {
+    vec3 cl = clamp(rgb, vec3(0.0), vec3(1.0));
+    float cr = texture(u_curveLut, vec2(cl.r, 0.5)).r;
+    float cg = texture(u_curveLut, vec2(cl.g, 0.5)).g;
+    float cb = texture(u_curveLut, vec2(cl.b, 0.5)).b;
+    rgb = mix(rgb, vec3(cr, cg, cb), u_curveStrength);
+  }
+
   // VHS scanlines & rolling bar
   if (u_p3.z > 0.01) {
     float scan = sin(gl_FragCoord.y * 1.65) * 0.5 + 0.5;
@@ -321,6 +332,8 @@ export class WebGL2Compositor {
   private vao: WebGLVertexArrayObject | null;
   private sceneFbo: WebGLFramebuffer | null = null;
   private sceneTex: WebGLTexture | null = null;
+  private curveLutTex: WebGLTexture | null = null;
+  private lastCurveHash = '';
   private sceneW = 0;
   private sceneH = 0;
 
@@ -383,6 +396,7 @@ export class WebGL2Compositor {
     if (this.sceneFbo && this.sceneW === width && this.sceneH === height) return;
 
     if (this.sceneTex) gl.deleteTexture(this.sceneTex);
+    if (this.curveLutTex) gl.deleteTexture(this.curveLutTex);
     if (this.sceneFbo) gl.deleteFramebuffer(this.sceneFbo);
 
     const tex = gl.createTexture()!;
@@ -552,7 +566,7 @@ export class WebGL2Compositor {
     currentTime: number,
     mediaMap: Map<string, MediaItem>,
     grade: AggregatedGrade,
-    options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean }
+    options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean; splitPosition?: number }
   ) {
     const gl = this.gl;
     this.ensureSceneFbo(width, height);
@@ -656,8 +670,21 @@ export class WebGL2Compositor {
       }
 
       const srcAspect = uploaded.width / Math.max(1, uploaded.height);
-      const fitScaleX = srcAspect > canvasAspect ? srcAspect / canvasAspect : 1;
-      const fitScaleY = srcAspect > canvasAspect ? 1 : canvasAspect / srcAspect;
+      const isContain = tr.fitMode === 'contain';
+      const fitScaleX = isContain
+        ? srcAspect > canvasAspect
+          ? 1
+          : srcAspect / canvasAspect
+        : srcAspect > canvasAspect
+        ? srcAspect / canvasAspect
+        : 1;
+      const fitScaleY = isContain
+        ? srcAspect > canvasAspect
+          ? canvasAspect / srcAspect
+          : 1
+        : srcAspect > canvasAspect
+        ? 1
+        : canvasAspect / srcAspect;
       const userScale = (tr.scale / 100) * transScaleMul;
 
       gl.activeTexture(gl.TEXTURE0);
@@ -675,13 +702,31 @@ export class WebGL2Compositor {
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 
-    // PASS 2: Full Pro Color Grade & Post-Processing -> Screen
+    // PASS 2: Full Pro Color Grade + Curve LUT -> Screen
+    if (!this.curveLutTex) {
+      this.curveLutTex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, this.curveLutTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    if (this.lastCurveHash !== grade.curveHash) {
+      gl.bindTexture(gl.TEXTURE_2D, this.curveLutTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, grade.curveLut);
+      this.lastCurveHash = grade.curveHash;
+    }
+
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.BLEND);
     gl.useProgram(this.postProg);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.sceneTex);
     gl.uniform1i(gl.getUniformLocation(this.postProg, 'u_scene'), 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.curveLutTex);
+    gl.uniform1i(gl.getUniformLocation(this.postProg, 'u_curveLut'), 1);
+    gl.uniform1f(gl.getUniformLocation(this.postProg, 'u_curveStrength'), grade.curveStrength);
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_p0'), grade.brightness, grade.contrast, grade.saturation, grade.vibrance);
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_p1'), grade.exposure, grade.temperature, grade.tint, grade.highlights);
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_p2'), grade.shadows, grade.sharpen, grade.chromatic, grade.blur);
@@ -689,7 +734,7 @@ export class WebGL2Compositor {
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_liftTime'), grade.lift[0], grade.lift[1], grade.lift[2], currentTime);
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_gammaGuide'), grade.gamma[0], grade.gamma[1], grade.gamma[2], options?.safeGuides ? 1 : 0);
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_gainInvW'), grade.gain[0], grade.gain[1], grade.gain[2], 1 / Math.max(1, width));
-    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_texelInfo'), 1 / Math.max(1, height), width, height, options?.splitCompare ? 0.5 : 0.0);
+    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_texelInfo'), 1 / Math.max(1, height), width, height, options?.splitCompare ? (options.splitPosition ?? 0.5) : 0.0);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
     // PASS 3: Crisp GPU-Cached Text Overlays on Top
@@ -726,6 +771,7 @@ export class WebGL2Compositor {
   dispose() {
     const gl = this.gl;
     if (this.sceneTex) gl.deleteTexture(this.sceneTex);
+    if (this.curveLutTex) gl.deleteTexture(this.curveLutTex);
     if (this.sceneFbo) gl.deleteFramebuffer(this.sceneFbo);
     this.mediaTexCache.forEach((v) => gl.deleteTexture(v.tex));
     this.mediaTexCache.clear();

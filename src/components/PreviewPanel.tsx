@@ -92,6 +92,7 @@ export function PreviewPanel({
   const [quality, setQuality] = useState<QualityMode>('Half');
   const [preferWebGPU, setPreferWebGPU] = useState(true);
   const [splitCompare, setSplitCompare] = useState(false);
+  const [splitPosition, setSplitPosition] = useState(0.5);
   const [openMenu, setOpenMenu] = useState<'res' | 'guides' | 'aspect' | 'quality' | 'gpu' | null>(
     null
   );
@@ -117,6 +118,7 @@ export function PreviewPanel({
   const mediaMapRef = useRef(mediaMap);
   const safeGuidesRef = useRef(safeGuides);
   const splitCompareRef = useRef(splitCompare);
+  const splitPositionRef = useRef(splitPosition);
   const qualityRef = useRef(quality);
   const selectedClipRef = useRef(selectedClip);
   const isEditingTimeRef = useRef(isEditingTime);
@@ -124,6 +126,7 @@ export function PreviewPanel({
   mediaMapRef.current = mediaMap;
   safeGuidesRef.current = safeGuides;
   splitCompareRef.current = splitCompare;
+  splitPositionRef.current = splitPosition;
   qualityRef.current = quality;
   selectedClipRef.current = selectedClip;
   isEditingTimeRef.current = isEditingTime;
@@ -217,6 +220,7 @@ export function PreviewPanel({
         isPlaying: playing,
         safeGuides: safeGuidesRef.current,
         splitCompare: splitCompareRef.current,
+        splitPosition: splitPositionRef.current,
       });
       playbackClock.recordRenderCost(costMs);
 
@@ -310,6 +314,7 @@ export function PreviewPanel({
     quality,
     safeGuides,
     splitCompare,
+    splitPosition,
     selectedClip,
     mediaRevision,
     renderNow,
@@ -761,6 +766,98 @@ export function PreviewPanel({
 
           {snapGuide.v && <div className="snap-guide-v" />}
           {snapGuide.h && <div className="snap-guide-h" />}
+
+          {/* Interactive Draggable A|B Split Wipe Handle */}
+          {splitCompare && (
+            <>
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 8,
+                  left: 8,
+                  padding: '2px 6px',
+                  borderRadius: 4,
+                  background: 'rgba(12, 12, 16, 0.72)',
+                  color: '#d4d4dd',
+                  fontSize: 9.5,
+                  fontWeight: 600,
+                  letterSpacing: '0.04em',
+                  pointerEvents: 'none',
+                }}
+              >
+                ORIGINAL
+              </div>
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 8,
+                  right: 8,
+                  padding: '2px 6px',
+                  borderRadius: 4,
+                  background: 'rgba(139, 124, 246, 0.8)',
+                  color: '#110f1d',
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  letterSpacing: '0.04em',
+                  pointerEvents: 'none',
+                }}
+              >
+                GRADED
+              </div>
+              <div
+                title="Drag to wipe Before / After color grade"
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  bottom: 0,
+                  left: `${splitPosition * 100}%`,
+                  width: 18,
+                  transform: 'translateX(-50%)',
+                  cursor: 'ew-resize',
+                  zIndex: 24,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  const shell = e.currentTarget.parentElement;
+                  if (!shell) return;
+                  const rect = shell.getBoundingClientRect();
+                  const updateFromClientX = (cx: number) => {
+                    const p = clamp((cx - rect.left) / Math.max(1, rect.width), 0.05, 0.95);
+                    setSplitPosition(p);
+                  };
+                  const onMove = (ev: MouseEvent) => updateFromClientX(ev.clientX);
+                  const onUp = () => {
+                    window.removeEventListener('mousemove', onMove);
+                    window.removeEventListener('mouseup', onUp);
+                  };
+                  window.addEventListener('mousemove', onMove);
+                  window.addEventListener('mouseup', onUp);
+                }}
+              >
+                <div
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: '50%',
+                    background: '#b8a8ff',
+                    color: '#131022',
+                    fontSize: 9,
+                    fontWeight: 800,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    boxShadow: '0 2px 10px rgba(0,0,0,0.65)',
+                  }}
+                >
+                  ⇄
+                </div>
+              </div>
+            </>
+          )}
 
           {/* Interactive Purple Transform Bounding Box */}
           {activeSelectedTextClip && (

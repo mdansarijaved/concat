@@ -74,6 +74,7 @@ interface TimelinePanelProps {
   onSplitAtTime: (time: number, clipId?: string) => void;
   onDeleteClips: (ids: string[], ripple?: boolean) => void;
   onDuplicateClips: (ids: string[]) => void;
+  onDetachAudio: (clipId: string) => void;
   onToggleSnapping: () => void;
   onToggleMasterMute: () => void;
   onQuickAddText: () => void;
@@ -123,6 +124,7 @@ export function TimelinePanel({
   onSplitAtTime,
   onDeleteClips,
   onDuplicateClips,
+  onDetachAudio,
   onToggleSnapping,
   onToggleMasterMute,
   onQuickAddText,
@@ -155,6 +157,7 @@ export function TimelinePanel({
     w: number;
     h: number;
   } | null>(null);
+  const [dragHud, setDragHud] = useState<{ x: number; y: number; text: string } | null>(null);
 
   const markers = activeSequence.markers || [];
   const timelineSeconds = Math.max(40, Math.ceil(totalDuration + 18));
@@ -404,6 +407,13 @@ export function TimelinePanel({
         }
       }
 
+      const delta = nextStart - origStart;
+      setDragHud({
+        x: ev.clientX,
+        y: ev.clientY - 34,
+        text: `${formatTimecode(nextStart, activeSequence.fps)}  (Δ ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}s)`,
+      });
+
       onUpdateClip(
         clip.id,
         (c) => ({ ...c, startTime: Number(nextStart.toFixed(3)), trackId: nextTrackId }),
@@ -413,6 +423,7 @@ export function TimelinePanel({
 
     const onUp = () => {
       setSnapLineTime(null);
+      setDragHud(null);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -451,6 +462,11 @@ export function TimelinePanel({
         setSnapLineTime(snapped.snapped ? snapped.time : null);
         const maxDur = maxSource - origTrim;
         const nextDur = clamp(snapped.time - origStart, 0.35, maxDur);
+        setDragHud({
+          x: ev.clientX,
+          y: ev.clientY - 34,
+          text: `Dur ${formatTimecode(nextDur, activeSequence.fps)}`,
+        });
         onUpdateClip(clip.id, (c) => ({ ...c, duration: Number(nextDur.toFixed(3)) }), false);
       } else {
         const rawStart = origStart + dt;
@@ -460,12 +476,18 @@ export function TimelinePanel({
         const minStart = Math.max(0, origStart - origTrim);
         const nextStart = clamp(snapped.time, minStart, origEnd - 0.35);
         const shift = nextStart - origStart;
+        const nextDur = origDur - shift;
+        setDragHud({
+          x: ev.clientX,
+          y: ev.clientY - 34,
+          text: `In ${formatTimecode(nextStart, activeSequence.fps)} · Dur ${formatTimecode(nextDur, activeSequence.fps)}`,
+        });
         onUpdateClip(
           clip.id,
           (c) => ({
             ...c,
             startTime: Number(nextStart.toFixed(3)),
-            duration: Number((origDur - shift).toFixed(3)),
+            duration: Number(nextDur.toFixed(3)),
             trimStart: Number(Math.max(0, origTrim + shift).toFixed(3)),
           }),
           false
@@ -475,6 +497,7 @@ export function TimelinePanel({
 
     const onUp = () => {
       setSnapLineTime(null);
+      setDragHud(null);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -1010,7 +1033,7 @@ export function TimelinePanel({
                                 <span className="clip-trans-tag">TR</span>
                               )}
                             </div>
-                            <div className="video-clip-filmstrip">
+                            <div className="video-clip-filmstrip" style={{ position: 'relative' }}>
                               {Array.from({ length: frameCount }).map((_, idx) => {
                                 const frames = media?.filmstripFrames;
                                 const src =
@@ -1034,6 +1057,43 @@ export function TimelinePanel({
                                   />
                                 );
                               })}
+
+                              {/* Embedded video audio waveform strip */}
+                              {media?.waveform && media.waveform.length > 0 && !clip.audio?.muted && (
+                                <div
+                                  style={{
+                                    position: 'absolute',
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                    height: 14,
+                                    background: 'rgba(10, 26, 20, 0.72)',
+                                    display: 'flex',
+                                    alignItems: 'flex-end',
+                                    gap: 1.5,
+                                    padding: '2px 3px',
+                                    pointerEvents: 'none',
+                                  }}
+                                >
+                                  {Array.from({ length: Math.max(12, Math.min(72, Math.floor(widthPx / 4))) }).map(
+                                    (_, wIdx, arr) => {
+                                      const sample =
+                                        media.waveform![Math.floor((wIdx / arr.length) * media.waveform!.length)] ?? 0.3;
+                                      return (
+                                        <span
+                                          key={wIdx}
+                                          style={{
+                                            flex: 1,
+                                            height: `${Math.max(18, Math.round(sample * 100))}%`,
+                                            background: '#5eead4',
+                                            borderRadius: 1,
+                                          }}
+                                        />
+                                      );
+                                    }
+                                  )}
+                                </div>
+                              )}
                             </div>
                           </>
                         )}
@@ -1041,7 +1101,7 @@ export function TimelinePanel({
                         {clip.type === 'audio' && (
                           <>
                             <div className="audio-clip-header">{clip.name}</div>
-                            <div className="audio-waveform-wrap">
+                            <div className="audio-waveform-wrap" style={{ position: 'relative' }}>
                               {(() => {
                                 const bars = Math.max(10, Math.min(90, Math.floor(widthPx / 3.5)));
                                 const wf = media?.waveform || [];
@@ -1057,6 +1117,34 @@ export function TimelinePanel({
                                   );
                                 });
                               })()}
+
+                              {/* Visual Fade In / Fade Out envelopes */}
+                              {(clip.audio?.fadeIn ?? 0) > 0.05 && (
+                                <div
+                                  style={{
+                                    position: 'absolute',
+                                    left: 0,
+                                    top: 0,
+                                    bottom: 0,
+                                    width: Math.min(widthPx * 0.45, (clip.audio!.fadeIn) * zoom),
+                                    background: 'linear-gradient(to bottom right, rgba(10,16,12,0.72) 49%, transparent 51%)',
+                                    pointerEvents: 'none',
+                                  }}
+                                />
+                              )}
+                              {(clip.audio?.fadeOut ?? 0) > 0.05 && (
+                                <div
+                                  style={{
+                                    position: 'absolute',
+                                    right: 0,
+                                    top: 0,
+                                    bottom: 0,
+                                    width: Math.min(widthPx * 0.45, (clip.audio!.fadeOut) * zoom),
+                                    background: 'linear-gradient(to bottom left, rgba(10,16,12,0.72) 49%, transparent 51%)',
+                                    pointerEvents: 'none',
+                                  }}
+                                />
+                              )}
                             </div>
                           </>
                         )}
@@ -1113,6 +1201,18 @@ export function TimelinePanel({
         </div>
       </div>
 
+      {dragHud && (
+        <div
+          className="clip-drag-hud"
+          style={{
+            left: Math.min(window.innerWidth - 180, Math.max(12, dragHud.x - 55)),
+            top: Math.max(12, dragHud.y),
+          }}
+        >
+          {dragHud.text}
+        </div>
+      )}
+
       {/* Right-Click Clip Context Menu */}
       {contextMenu && (() => {
         const target = activeSequence.clips.find((c) => c.id === contextMenu.clipId);
@@ -1150,6 +1250,17 @@ export function TimelinePanel({
               </span>
               <span className="dropdown-shortcut">⌘D</span>
             </button>
+            {target.type === 'video' && (
+              <button
+                className="dropdown-item"
+                onClick={() => {
+                  onDetachAudio(target.id);
+                  setContextMenu(null);
+                }}
+              >
+                <span>Detach Audio to Track</span>
+              </button>
+            )}
             <button
               className="dropdown-item"
               onClick={() => {

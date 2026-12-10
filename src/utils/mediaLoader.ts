@@ -13,6 +13,7 @@ export interface LoadedMediaAsset {
 
 class MediaCacheManager {
   private cache = new Map<string, LoadedMediaAsset>();
+  private audioBuffers = new Map<string, AudioBuffer>();
   private listeners = new Set<() => void>();
 
   subscribe(fn: () => void): () => void {
@@ -50,7 +51,11 @@ class MediaCacheManager {
 
     if (item.kind === 'video') {
       const video = document.createElement('video');
-      video.crossOrigin = 'anonymous';
+      if (item.url && item.url.startsWith('blob:')) {
+        // blob: URLs are same-origin; omitting crossOrigin avoids Chromium CORS glitches
+      } else {
+        video.crossOrigin = 'anonymous';
+      }
       video.preload = 'auto';
       video.playsInline = true;
       video.muted = true;
@@ -146,28 +151,31 @@ class MediaCacheManager {
   }
 
   setAudioBuffer(mediaId: string, audioBuffer: AudioBuffer) {
+    this.audioBuffers.set(mediaId, audioBuffer);
     const existing = this.cache.get(mediaId);
     if (existing) {
       existing.audioBuffer = audioBuffer;
-      existing.ready = true;
-    } else {
-      this.cache.set(mediaId, {
-        kind: 'audio',
-        audioBuffer,
-        ready: true,
-      });
     }
     this.notify();
   }
 
   getAudioBuffer(mediaId: string): AudioBuffer | undefined {
-    return this.cache.get(mediaId)?.audioBuffer;
+    return this.audioBuffers.get(mediaId) ?? this.cache.get(mediaId)?.audioBuffer;
   }
 
-  preloadLibrary(items: MediaItem[]) {
+  preloadLibrary(items: MediaItem[], activeMediaIds?: Set<string>) {
     if (typeof window === 'undefined') return;
     items.forEach((item) => {
-      if (item.url) this.get(item);
+      if (!item.url) return;
+      if (item.kind === 'video' && activeMediaIds && !activeMediaIds.has(item.id)) {
+        // Only preload lightweight poster image for inactive 4K videos until dragged onto timeline
+        if (item.thumbnailUrl) {
+          const img = new Image();
+          img.src = item.thumbnailUrl;
+        }
+        return;
+      }
+      this.get(item);
     });
   }
 }
@@ -198,7 +206,7 @@ async function extractVideoMetaAndThumbnails(
       const ctx = canvas.getContext('2d');
 
       const frames: string[] = [];
-      const count = 6;
+      const count = 10;
 
       const captureAt = (t: number) =>
         new Promise<string>((res) => {
@@ -238,19 +246,21 @@ async function extractVideoMetaAndThumbnails(
   });
 }
 
-async function extractAudioMeta(
-  file: File,
+async function decodeAudioBufferAndWaveform(
+  arrayBuffer: ArrayBuffer,
   mediaId: string
-): Promise<{ duration: number; waveform: number[] }> {
+): Promise<{ duration: number; waveform: number[] } | null> {
   try {
-    const arrayBuffer = await file.arrayBuffer();
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
     const ctx = new AudioCtx();
     const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
     mediaCache.setAudioBuffer(mediaId, decoded);
 
     const channel = decoded.getChannelData(0);
-    const bars = 84;
+    const bars = 96;
     const blockSize = Math.max(1, Math.floor(channel.length / bars));
     const waveform: number[] = [];
     let peakMax = 0.001;
@@ -259,26 +269,35 @@ async function extractAudioMeta(
       let sum = 0;
       const start = i * blockSize;
       for (let j = 0; j < blockSize; j += 4) {
-        const val = Math.abs(channel[start + j] || 0);
-        sum += val;
+        sum += Math.abs(channel[start + j] || 0);
       }
       const avg = sum / Math.max(1, blockSize / 4);
       if (avg > peakMax) peakMax = avg;
       waveform.push(avg);
     }
 
-    const normalized = waveform.map((v) => Math.max(0.08, Math.min(1, v / peakMax)));
+    const normalized = waveform.map((v) => Math.max(0.06, Math.min(1, v / peakMax)));
     await ctx.close();
     return {
       duration: decoded.duration || 8,
       waveform: normalized,
     };
   } catch {
-    return {
-      duration: 10,
-      waveform: generateSpeechWaveform(Math.floor(Math.random() * 100), 80),
-    };
+    return null;
   }
+}
+
+async function extractAudioMeta(
+  file: File,
+  mediaId: string
+): Promise<{ duration: number; waveform: number[] }> {
+  const ab = await file.arrayBuffer();
+  const decoded = await decodeAudioBufferAndWaveform(ab, mediaId);
+  if (decoded) return decoded;
+  return {
+    duration: 10,
+    waveform: generateSpeechWaveform(Math.floor(Math.random() * 100), 80),
+  };
 }
 
 async function extractImageMeta(url: string): Promise<{ width: number; height: number }> {
@@ -298,7 +317,10 @@ export async function importMediaFile(file: File): Promise<MediaItem> {
 
   if (mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'mkv'].includes(ext)) {
     try {
-      const meta = await extractVideoMetaAndThumbnails(url);
+      const [meta, embeddedAudio] = await Promise.all([
+        extractVideoMetaAndThumbnails(url),
+        file.arrayBuffer().then((ab) => decodeAudioBufferAndWaveform(ab, id)).catch(() => null),
+      ]);
       const item: MediaItem = {
         id,
         name: file.name,
@@ -310,6 +332,7 @@ export async function importMediaFile(file: File): Promise<MediaItem> {
         filmstripFrames: meta.filmstripFrames,
         width: meta.width,
         height: meta.height,
+        waveform: embeddedAudio?.waveform,
         createdAt: Date.now(),
       };
       mediaCache.get(item);

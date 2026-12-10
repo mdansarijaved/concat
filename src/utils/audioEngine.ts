@@ -65,7 +65,7 @@ class TimelineAudioEngine {
 
     for (const clip of sequence.clips) {
       if (clip.disabled || mutedTracks.has(clip.trackId)) continue;
-      if (clip.type !== 'audio') continue;
+      if (clip.type !== 'audio' && clip.type !== 'video') continue;
       if (clip.audio?.muted) continue;
 
       const clipEnd = clip.startTime + clip.duration;
@@ -108,7 +108,38 @@ class TimelineAudioEngine {
           gain.gain.linearRampToValueAtTime(0.001, when + remaining);
         }
 
-        src.connect(gain);
+        const eq = clip.audio?.eq;
+        const low = ctx.createBiquadFilter();
+        low.type = 'lowshelf';
+        low.frequency.value = 180;
+        low.gain.value = eq?.low ?? 0;
+
+        const mid = ctx.createBiquadFilter();
+        mid.type = 'peaking';
+        mid.frequency.value = 1200;
+        mid.Q.value = 1.0;
+        mid.gain.value = eq?.mid ?? 0;
+
+        const high = ctx.createBiquadFilter();
+        high.type = 'highshelf';
+        high.frequency.value = 6000;
+        high.gain.value = eq?.high ?? 0;
+
+        src.connect(low);
+        low.connect(mid);
+        mid.connect(high);
+
+        if (eq?.compressor) {
+          const comp = ctx.createDynamicsCompressor();
+          comp.threshold.value = -18;
+          comp.ratio.value = 4;
+          comp.attack.value = 0.008;
+          comp.release.value = 0.16;
+          high.connect(comp);
+          comp.connect(gain);
+        } else {
+          high.connect(gain);
+        }
         gain.connect(this.masterGain);
 
         try {
@@ -240,7 +271,12 @@ class TimelineAudioEngine {
       const sources: AudioBufferSourceNode[] = [];
 
       for (const clip of sequence.clips) {
-        if (clip.disabled || mutedTracks.has(clip.trackId) || clip.type !== 'audio' || clip.audio?.muted) {
+        if (
+          clip.disabled ||
+          mutedTracks.has(clip.trackId) ||
+          (clip.type !== 'audio' && clip.type !== 'video') ||
+          clip.audio?.muted
+        ) {
           continue;
         }
         const clipEnd = clip.startTime + clip.duration;

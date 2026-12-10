@@ -69,6 +69,12 @@ interface GPUQueue {
     dataOffset?: number,
     size?: number
   ): void;
+  writeTexture(
+    destination: { texture: GPUTexture; mipLevel?: number; origin?: [number, number, number] },
+    data: ArrayBufferView | ArrayBuffer,
+    dataLayout: { offset?: number; bytesPerRow?: number; rowsPerImage?: number },
+    size: [number, number, number?]
+  ): void;
   copyExternalImageToTexture(
     source: { source: HTMLImageElement | HTMLCanvasElement | ImageBitmap | OffscreenCanvas; flipY?: boolean },
     destination: { texture: GPUTexture; premultipliedAlpha?: boolean },

@@ -1950,3 +1950,77 @@ button:disabled {
   border-color: var(--accent-violet-bright);
   background: linear-gradient(135deg, rgba(139, 124, 246, 0.26) 0%, rgba(199, 87, 144, 0.18) 100%);
 }
+
+/* Live Scope Mode Tabs & Motion Preset Chips */
+.scope-tabs {
+  display: inline-flex;
+  background: #111116;
+  border: 1px solid #252530;
+  border-radius: 5px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.scope-tab-btn {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-muted);
+  transition: background 0.12s, color 0.12s;
+}
+
+.scope-tab-btn:hover {
+  color: var(--text-primary);
+}
+
+.scope-tab-btn.active {
+  background: #2a2a36;
+  color: #ffffff;
+}
+
+.anim-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: #23232c;
+  border: 1px solid #30303d;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+
+.anim-preset-chip:hover {
+  border-color: var(--accent-violet);
+  color: #ffffff;
+  background: rgba(139, 124, 246, 0.16);
+}
+
+.kbd-chip {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10px;
+  color: var(--text-primary);
+  background: #24242f;
+  border: 1px solid #353545;
+  border-radius: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
+.clip-drag-hud {
+  position: fixed;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: rgba(20, 18, 32, 0.94);
+  border: 1px solid var(--accent-violet);
+  color: #e6e0ff;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 160;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+}

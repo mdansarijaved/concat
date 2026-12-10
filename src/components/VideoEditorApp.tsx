@@ -19,6 +19,7 @@ import { InspectorPanel } from './InspectorPanel';
 import { TimelinePanel } from './TimelinePanel';
 import { ExportModal } from './ExportModal';
 import { CommandPalette, PaletteAction } from './CommandPalette';
+import { ShortcutsModal } from './ShortcutsModal';
 
 export function VideoEditorApp() {
   const store = useEditorStore();
@@ -52,10 +53,12 @@ export function VideoEditorApp() {
 
   const [exportOpen, setExportOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const projectFileInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const seqTimeMapRef = useRef<Record<string, number>>({ 'seq-core': 10.1, 'seq-timeline-3': 1.2 });
   const voiceRecorderRef = useRef<{ recorder: MediaRecorder; stream: MediaStream } | null>(null);
@@ -92,10 +95,14 @@ export function VideoEditorApp() {
     return () => window.clearTimeout(id);
   }, [state]);
 
-  // Preload built-in media thumbnails & frames
+  // Preload active sequence 4K media cleanly (avoids wasted prefetch bandwidth on unused clips)
   useEffect(() => {
-    mediaCache.preloadLibrary(state.mediaLibrary);
-  }, [state.mediaLibrary]);
+    const activeIds = new Set<string>();
+    activeSequence.clips.forEach((c) => {
+      if (c.mediaId) activeIds.add(c.mediaId);
+    });
+    mediaCache.preloadLibrary(state.mediaLibrary, activeIds);
+  }, [state.mediaLibrary, activeSequence.clips]);
 
   // Keep playbackClock bounds in sync with sequence duration & work area
   useEffect(() => {
@@ -392,6 +399,37 @@ export function VideoEditorApp() {
         run: () => store.addEffectPresetToTimeline('noir', playbackClock.time),
       },
       {
+        id: 'fx-kodak',
+        category: '35mm LUT',
+        label: 'Add Kodak 2383 Film LUT Layer',
+        run: () => store.addEffectPresetToTimeline('kodak-2383', playbackClock.time),
+      },
+      {
+        id: 'fx-teal',
+        category: '35mm LUT',
+        label: 'Add Teal & Orange Cinema LUT Layer',
+        run: () => store.addEffectPresetToTimeline('teal-orange', playbackClock.time),
+      },
+      {
+        id: 'fx-fuji',
+        category: '35mm LUT',
+        label: 'Add Fuji Eterna Film LUT Layer',
+        run: () => store.addEffectPresetToTimeline('fuji-eterna', playbackClock.time),
+      },
+      {
+        id: 'fx-cyber',
+        category: 'WebGPU FX',
+        label: 'Add Cyberpunk Neon Look Layer',
+        run: () => store.addEffectPresetToTimeline('cyberpunk', playbackClock.time),
+      },
+      {
+        id: 'shortcuts',
+        category: 'Help',
+        label: 'Open Keyboard Shortcuts Cheat Sheet',
+        shortcut: '?',
+        run: () => setShortcutsOpen(true),
+      },
+      {
         id: 'guides',
         category: 'View',
         label: 'Toggle Title Safe Guides',
@@ -515,6 +553,9 @@ export function VideoEditorApp() {
       } else if (e.key === 'End') {
         e.preventDefault();
         handleSeek(activeSequence.outPoint ?? totalDuration);
+      } else if (e.key === '?' && !meta) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       } else if (e.key === '=' || e.key === '+') {
         e.preventDefault();
         setZoom((z) => clamp(z * 1.2, 12, 160));
@@ -605,6 +646,28 @@ export function VideoEditorApp() {
           }
         }}
       />
+      <input
+        ref={projectFileInputRef}
+        type="file"
+        accept=".json,application/json"
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          try {
+            const parsed = JSON.parse(await file.text());
+            if (parsed?.sequences?.length) {
+              store.hydrateState(parsed);
+              playbackClock.pause();
+              playbackClock.seek(0, true);
+              showToast(`Loaded project ${parsed.projectName || file.name}`);
+            }
+          } catch {
+            showToast('Invalid project JSON file');
+          }
+          e.target.value = '';
+        }}
+      />
 
       <TopBar
         projectName={state.projectName}
@@ -652,6 +715,18 @@ export function VideoEditorApp() {
         onFitTimeline={handleFitTimeline}
         onChangeFps={(fps) => store.setSequenceFormat(activeSequence.width, activeSequence.height, fps)}
         onOpenCommandPalette={() => setPaletteOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onExportProjectJson={() => {
+          const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${state.projectName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'ProjectOne'}.concat.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+          showToast('Saved project file (.concat.json)');
+        }}
+        onImportProjectJson={() => projectFileInputRef.current?.click()}
       />
 
       {/* Upper 3-Column Resizable Studio Dock */}
@@ -803,6 +878,10 @@ export function VideoEditorApp() {
           if (ripple) showToast('Ripple deleted clip');
         }}
         onDuplicateClips={store.duplicateClips}
+        onDetachAudio={(id) => {
+          store.detachAudio(id);
+          showToast('Detached audio to Audio track');
+        }}
         onToggleSnapping={() => setSnapping((v) => !v)}
         onToggleMasterMute={() => setMasterMuted((v) => !v)}
         onQuickAddText={() => {
@@ -838,6 +917,8 @@ export function VideoEditorApp() {
       {paletteOpen && (
         <CommandPalette actions={paletteActions} onClose={() => setPaletteOpen(false)} />
       )}
+
+      {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
 
       {toast && <div className="toast-banner">{toast}</div>}
     </div>
