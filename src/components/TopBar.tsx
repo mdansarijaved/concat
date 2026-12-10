@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Command,
   LayoutGrid,
   SlidersHorizontal,
   Upload,
@@ -105,16 +106,22 @@ export function TopBar({
 
   return (
     <header className="top-bar" ref={barRef}>
-      {/* Left: Traffic lights & File / Edit / View */}
+      {/* Left: Real Web Brand Mark (NO fake macOS traffic lights!) & File / Edit / View */}
       <div className="top-bar-left">
-        <div className="traffic-lights" aria-hidden="true">
-          <span className="traffic-dot red" />
-          <span className="traffic-dot yellow" />
-          <span className="traffic-dot green" />
+        <div className="brand-mark" aria-label="Concat Studio">
+          <span className="brand-icon-box" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+              <rect x="2" y="3" width="5" height="10" rx="1.2" fill="currentColor" />
+              <rect x="9" y="3" width="5" height="6" rx="1.2" fill="currentColor" opacity="0.55" />
+              <rect x="9" y="10.5" width="5" height="2.5" rx="0.8" fill="#38bdf8" />
+            </svg>
+          </span>
+          <span>Concat</span>
         </div>
 
+        <div className="header-divider" />
+
         <nav className="menu-bar" aria-label="Editor menu">
-          {/* File Menu */}
           <div style={{ position: 'relative' }}>
             <button
               className={`menu-trigger ${openMenu === 'file' ? 'active' : ''}`}
@@ -124,71 +131,34 @@ export function TopBar({
             </button>
             {openMenu === 'file' && (
               <div className="dropdown-menu">
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onImportClick();
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { setOpenMenu(null); onImportClick(); }}>
                   <span>Import Media…</span>
                   <span className="dropdown-shortcut">⌘I</span>
                 </button>
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onNewSequence();
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { setOpenMenu(null); onNewSequence(); }}>
                   <span>New Timeline Sequence</span>
                   <span className="dropdown-shortcut">⌘N</span>
                 </button>
                 <div className="dropdown-divider" />
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onExportProjectJson();
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { setOpenMenu(null); onExportProjectJson(); }}>
                   <span>Save Project File (.json)</span>
                 </button>
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onImportProjectJson();
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { setOpenMenu(null); onImportProjectJson(); }}>
                   <span>Open Project File…</span>
                 </button>
                 <div className="dropdown-divider" />
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenExport();
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { setOpenMenu(null); onOpenExport(); }}>
                   <span>Export Video…</span>
                   <span className="dropdown-shortcut">⌘E</span>
                 </button>
                 <div className="dropdown-divider" />
-                <button
-                  className="dropdown-item danger"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onResetProject();
-                  }}
-                >
+                <button className="dropdown-item danger" onClick={() => { setOpenMenu(null); onResetProject(); }}>
                   <span>Reset Demo Project</span>
                 </button>
               </div>
             )}
           </div>
 
-          {/* Edit Menu */}
           <div style={{ position: 'relative' }}>
             <button
               className={`menu-trigger ${openMenu === 'edit' ? 'active' : ''}`}
@@ -198,58 +168,24 @@ export function TopBar({
             </button>
             {openMenu === 'edit' && (
               <div className="dropdown-menu">
-                <button
-                  className="dropdown-item"
-                  disabled={!canUndo}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onUndo();
-                  }}
-                >
+                <button className="dropdown-item" disabled={!canUndo} onClick={() => { setOpenMenu(null); onUndo(); }}>
                   <span>Undo</span>
                   <span className="dropdown-shortcut">⌘Z</span>
                 </button>
-                <button
-                  className="dropdown-item"
-                  disabled={!canRedo}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onRedo();
-                  }}
-                >
+                <button className="dropdown-item" disabled={!canRedo} onClick={() => { setOpenMenu(null); onRedo(); }}>
                   <span>Redo</span>
                   <span className="dropdown-shortcut">⇧⌘Z</span>
                 </button>
                 <div className="dropdown-divider" />
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSplit();
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { setOpenMenu(null); onSplit(); }}>
                   <span>Split at Playhead</span>
                   <span className="dropdown-shortcut">⌘B</span>
                 </button>
-                <button
-                  className="dropdown-item"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onDuplicate();
-                  }}
-                >
+                <button className="dropdown-item" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onDuplicate(); }}>
                   <span>Duplicate Clip</span>
                   <span className="dropdown-shortcut">⌘D</span>
                 </button>
-                <button
-                  className="dropdown-item danger"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onDelete();
-                  }}
-                >
+                <button className="dropdown-item danger" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onDelete(); }}>
                   <span>Delete Selected</span>
                   <span className="dropdown-shortcut">⌫</span>
                 </button>
@@ -257,7 +193,6 @@ export function TopBar({
             )}
           </div>
 
-          {/* View Menu */}
           <div style={{ position: 'relative' }}>
             <button
               className={`menu-trigger ${openMenu === 'view' ? 'active' : ''}`}
@@ -267,75 +202,33 @@ export function TopBar({
             </button>
             {openMenu === 'view' && (
               <div className="dropdown-menu">
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    onZoomIn();
-                    setOpenMenu(null);
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { onZoomIn(); setOpenMenu(null); }}>
                   <span>Zoom In Timeline</span>
                   <span className="dropdown-shortcut">+</span>
                 </button>
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    onZoomOut();
-                    setOpenMenu(null);
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { onZoomOut(); setOpenMenu(null); }}>
                   <span>Zoom Out Timeline</span>
                   <span className="dropdown-shortcut">-</span>
                 </button>
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    onFitTimeline();
-                    setOpenMenu(null);
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { onFitTimeline(); setOpenMenu(null); }}>
                   <span>Fit Timeline to View</span>
                   <span className="dropdown-shortcut">⇧Z</span>
                 </button>
                 <div className="dropdown-divider" />
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    onToggleSafeGuides();
-                    setOpenMenu(null);
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { onToggleSafeGuides(); setOpenMenu(null); }}>
                   <span>Title Safe Guides</span>
-                  {safeGuides && <Check size={13} color="#a89bff" />}
+                  {safeGuides && <Check size={13} color="#38bdf8" />}
                 </button>
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    onToggleSnapping();
-                    setOpenMenu(null);
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { onToggleSnapping(); setOpenMenu(null); }}>
                   <span>Magnetic Snapping</span>
-                  {snapping && <Check size={13} color="#a89bff" />}
+                  {snapping && <Check size={13} color="#38bdf8" />}
                 </button>
                 <div className="dropdown-divider" />
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenCommandPalette();
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { setOpenMenu(null); onOpenCommandPalette(); }}>
                   <span>Command Palette…</span>
                   <span className="dropdown-shortcut">⌘K</span>
                 </button>
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenShortcuts();
-                  }}
-                >
+                <button className="dropdown-item" onClick={() => { setOpenMenu(null); onOpenShortcuts(); }}>
                   <span>Keyboard Shortcuts</span>
                   <span className="dropdown-shortcut">?</span>
                 </button>
@@ -345,7 +238,7 @@ export function TopBar({
         </nav>
       </div>
 
-      {/* Center: Project Name + Save Status */}
+      {/* Center: Inline Editable Project Title + Save Status */}
       <div className="top-bar-center">
         {editingTitle ? (
           <input
@@ -372,12 +265,21 @@ export function TopBar({
           </button>
         )}
         <span className="project-status">
-          {saveStatus === 'saving' ? 'saving…' : 'saved'}
+          {saveStatus === 'saving' ? 'Saving…' : 'Saved'}
         </span>
       </div>
 
-      {/* Right: Layout, Settings, Export */}
+      {/* Right: Quick Search ⌘K, Layout, Settings, Clean White Export CTA */}
       <div className="top-bar-right">
+        <button
+          className="cmd-trigger-btn"
+          title="Command Palette (⌘K)"
+          onClick={onOpenCommandPalette}
+        >
+          <Command size={11} />
+          <span>K</span>
+        </button>
+
         <div style={{ position: 'relative' }}>
           <button
             className={`icon-btn ${openMenu === 'layout' ? 'active' : ''}`}
@@ -388,35 +290,17 @@ export function TopBar({
           </button>
           {openMenu === 'layout' && (
             <div className="dropdown-menu align-right">
-              <button
-                className="dropdown-item"
-                onClick={() => {
-                  onToggleLeftPanel();
-                  setOpenMenu(null);
-                }}
-              >
+              <button className="dropdown-item" onClick={() => { onToggleLeftPanel(); setOpenMenu(null); }}>
                 <span>Media Library Panel</span>
-                {showLeftPanel && <Check size={13} color="#a89bff" />}
+                {showLeftPanel && <Check size={13} color="#38bdf8" />}
               </button>
-              <button
-                className="dropdown-item"
-                onClick={() => {
-                  onToggleInspector();
-                  setOpenMenu(null);
-                }}
-              >
+              <button className="dropdown-item" onClick={() => { onToggleInspector(); setOpenMenu(null); }}>
                 <span>Inspector Panel</span>
-                {showInspector && <Check size={13} color="#a89bff" />}
+                {showInspector && <Check size={13} color="#38bdf8" />}
               </button>
-              <button
-                className="dropdown-item"
-                onClick={() => {
-                  onToggleSafeGuides();
-                  setOpenMenu(null);
-                }}
-              >
+              <button className="dropdown-item" onClick={() => { onToggleSafeGuides(); setOpenMenu(null); }}>
                 <span>Preview Safe Guides</span>
-                {safeGuides && <Check size={13} color="#a89bff" />}
+                {safeGuides && <Check size={13} color="#38bdf8" />}
               </button>
             </div>
           )}
@@ -436,35 +320,22 @@ export function TopBar({
                 Frame Rate
               </div>
               {[24, 30, 60].map((rate) => (
-                <button
-                  key={rate}
-                  className="dropdown-item"
-                  onClick={() => {
-                    onChangeFps(rate);
-                    setOpenMenu(null);
-                  }}
-                >
+                <button key={rate} className="dropdown-item" onClick={() => { onChangeFps(rate); setOpenMenu(null); }}>
                   <span>{rate} fps</span>
-                  {fps === rate && <Check size={13} color="#a89bff" />}
+                  {fps === rate && <Check size={13} color="#38bdf8" />}
                 </button>
               ))}
               <div className="dropdown-divider" />
-              <button
-                className="dropdown-item"
-                onClick={() => {
-                  onToggleSnapping();
-                  setOpenMenu(null);
-                }}
-              >
+              <button className="dropdown-item" onClick={() => { onToggleSnapping(); setOpenMenu(null); }}>
                 <span>Timeline Snapping</span>
-                {snapping && <Check size={13} color="#a89bff" />}
+                {snapping && <Check size={13} color="#38bdf8" />}
               </button>
             </div>
           )}
         </div>
 
         <button className="export-btn" onClick={onOpenExport}>
-          <Upload size={13} strokeWidth={2.3} />
+          <Upload size={13} strokeWidth={2.2} />
           <span>Export</span>
         </button>
       </div>
