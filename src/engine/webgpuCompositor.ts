@@ -1,5 +1,4 @@
 import {
-  EffectProps,
   MediaItem,
   RenderBackend,
   Sequence,
@@ -15,19 +14,17 @@ import {
   resolveCanvasFontFamily,
 } from '../utils/compositor';
 import { evaluateClipEffectIntensity, evaluateClipTransform } from './keyframes';
+import { aggregateEffectsAtTime, applyGradeToPixelBuffer } from './gradeUtils';
+import { WebGL2Compositor } from './webgl2Compositor';
 
 // ============================================================================
 // WGSL SHADER 1: Multi-Layer Affine Transform & GPU Transition Shader
-// Supports both standard GPUTexture (images, 4K stills, captions) and
-// zero-copy GPUExternalTexture (hardware-decoded 4K60 HTMLVideoElement!)
+// Supports standard GPUTexture & zero-copy GPUExternalTexture (4K60 Video)
 // ============================================================================
 const LAYER_SHADER_HEADER = /* wgsl */ `
 struct LayerUniforms {
-  // x: centerOffsetX (ndc), y: centerOffsetY (ndc), z: scaleX, w: scaleY
   transform0: vec4<f32>,
-  // x: rotationRad, y: opacity, z: flipH (-1/1), w: flipV (-1/1)
   transform1: vec4<f32>,
-  // x: wipeFraction, y: dipDarkness, z: blurAmount, w: canvasAspect
   transition: vec4<f32>,
 };
 
@@ -43,39 +40,27 @@ struct VSOut {
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VSOut {
   var quad = array<vec2<f32>, 6>(
-    vec2<f32>(-1.0, -1.0),
-    vec2<f32>( 1.0, -1.0),
-    vec2<f32>(-1.0,  1.0),
-    vec2<f32>(-1.0,  1.0),
-    vec2<f32>( 1.0, -1.0),
-    vec2<f32>( 1.0,  1.0)
+    vec2<f32>(-1.0, -1.0), vec2<f32>( 1.0, -1.0), vec2<f32>(-1.0,  1.0),
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0, -1.0), vec2<f32>( 1.0,  1.0)
   );
   var uvs = array<vec2<f32>, 6>(
-    vec2<f32>(0.0, 1.0),
-    vec2<f32>(1.0, 1.0),
-    vec2<f32>(0.0, 0.0),
-    vec2<f32>(0.0, 0.0),
-    vec2<f32>(1.0, 1.0),
-    vec2<f32>(1.0, 0.0)
+    vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0),
+    vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(1.0, 0.0)
   );
 
   let local = quad[vid];
   let aspect = u.transition.w;
 
-  // Apply flip + layer size in aspect-corrected space
   var p = vec2<f32>(
     local.x * u.transform0.z * u.transform1.z,
     local.y * u.transform0.w * u.transform1.w
   );
 
-  // Aspect-correct rotation (so rotated boxes/videos never skew!)
   p.x *= aspect;
   let c = cos(u.transform1.x);
   let s = sin(u.transform1.x);
   let rot = vec2<f32>(p.x * c - p.y * s, p.x * s + p.y * c);
   p = vec2<f32>(rot.x / aspect, rot.y);
-
-  // Translate in NDC
   p += vec2<f32>(u.transform0.x, u.transform0.y);
 
   var out: VSOut;
@@ -93,9 +78,7 @@ const LAYER_2D_WGSL =
 
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
-  if (in.screenUv.x > u.transition.x) {
-    discard;
-  }
+  if (in.screenUv.x > u.transition.x) { discard; }
 
   let blurAmt = u.transition.z;
   var col = textureSample(layerTex, texSampler, in.uv);
@@ -115,9 +98,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   }
 
   let dip = clamp(u.transition.y, 0.0, 1.0);
-  let rgb = col.rgb * (1.0 - dip);
-  let alpha = col.a * u.transform1.y;
-  return vec4<f32>(rgb, alpha);
+  return vec4<f32>(col.rgb * (1.0 - dip), col.a * u.transform1.y);
 }
 `;
 
@@ -128,9 +109,7 @@ const LAYER_EXTERNAL_WGSL =
 
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
-  if (in.screenUv.x > u.transition.x) {
-    discard;
-  }
+  if (in.screenUv.x > u.transition.x) { discard; }
 
   let blurAmt = u.transition.z;
   var col = textureSampleBaseClampToEdge(layerTex, texSampler, in.uv);
@@ -146,9 +125,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   }
 
   let dip = clamp(u.transition.y, 0.0, 1.0);
-  let rgb = col.rgb * (1.0 - dip);
-  let alpha = col.a * u.transform1.y;
-  return vec4<f32>(rgb, alpha);
+  return vec4<f32>(col.rgb * (1.0 - dip), col.a * u.transform1.y);
 }
 `;
 
@@ -157,22 +134,14 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 // ============================================================================
 const POST_GRADE_WGSL = /* wgsl */ `
 struct GradeUniforms {
-  // x: brightness, y: contrast, z: saturation, w: vibrance
   p0: vec4<f32>,
-  // x: exposure, y: temperature, z: tint, w: highlights
   p1: vec4<f32>,
-  // x: shadows, y: sharpen, z: chromatic, w: blurPx
   p2: vec4<f32>,
-  // x: vignette, y: grain, z: vhs, w: glow
   p3: vec4<f32>,
-  // lift RGB + timeSec
   liftTime: vec4<f32>,
-  // gamma RGB + safeGuidesFlag
   gammaGuide: vec4<f32>,
-  // gain RGB + invWidth
   gainInvW: vec4<f32>,
-  // x: invHeight, y: width, z: height, w: pad
-  texelInfo: vec4<f32>,
+  texelInfo: vec4<f32>, // invH, width, height, splitCompareX
 };
 
 @group(0) @binding(0) var<uniform> g: GradeUniforms;
@@ -187,20 +156,12 @@ struct VSOut {
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VSOut {
   var quad = array<vec2<f32>, 6>(
-    vec2<f32>(-1.0, -1.0),
-    vec2<f32>( 1.0, -1.0),
-    vec2<f32>(-1.0,  1.0),
-    vec2<f32>(-1.0,  1.0),
-    vec2<f32>( 1.0, -1.0),
-    vec2<f32>( 1.0,  1.0)
+    vec2<f32>(-1.0, -1.0), vec2<f32>( 1.0, -1.0), vec2<f32>(-1.0,  1.0),
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0, -1.0), vec2<f32>( 1.0,  1.0)
   );
   var uvs = array<vec2<f32>, 6>(
-    vec2<f32>(0.0, 1.0),
-    vec2<f32>(1.0, 1.0),
-    vec2<f32>(0.0, 0.0),
-    vec2<f32>(0.0, 0.0),
-    vec2<f32>(1.0, 1.0),
-    vec2<f32>(1.0, 0.0)
+    vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0),
+    vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(1.0, 0.0)
   );
   var out: VSOut;
   out.pos = vec4<f32>(quad[vid], 0.0, 1.0);
@@ -219,14 +180,21 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   var uv = in.uv;
   let texel = vec2<f32>(g.gainInvW.w, g.texelInfo.x);
   let timeSec = g.liftTime.w;
+  let splitX = g.texelInfo.w;
 
-  // VHS subtle horizontal tracking wobble
+  if (splitX > 0.01 && uv.x < splitX) {
+    var raw = textureSample(sceneTex, sceneSampler, uv).rgb;
+    if (abs(uv.x - splitX) < texel.x * 1.6) {
+      raw = vec3<f32>(0.72, 0.66, 1.0);
+    }
+    return vec4<f32>(raw, 1.0);
+  }
+
   if (g.p3.z > 0.01) {
     let wobble = sin(uv.y * 42.0 + timeSec * 11.0) * 0.0016 * g.p3.z;
     uv.x = clamp(uv.x + wobble, 0.0, 1.0);
   }
 
-  // Chromatic aberration + VHS chroma split
   let ca = (g.p2.z * 0.006) + (g.p3.z * 0.0035);
   var rgb: vec3<f32>;
   if (ca > 0.0002) {
@@ -239,7 +207,6 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     rgb = textureSample(sceneTex, sceneSampler, uv).rgb;
   }
 
-  // GPU Blur pass (if blurPx > 0)
   if (g.p2.w > 0.08) {
     let stepUv = texel * g.p2.w * 1.4;
     var acc = rgb * 0.24;
@@ -254,7 +221,6 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     rgb = acc;
   }
 
-  // GPU 3x3 Unsharp Mask Sharpen
   if (g.p2.y > 0.01) {
     let s1 = textureSample(sceneTex, sceneSampler, uv + vec2<f32>(texel.x, 0.0)).rgb;
     let s2 = textureSample(sceneTex, sceneSampler, uv - vec2<f32>(texel.x, 0.0)).rgb;
@@ -264,7 +230,6 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     rgb = rgb + (rgb - avg) * (g.p2.y * 1.6);
   }
 
-  // Soft Glow / Highlight Bloom
   if (g.p3.w > 0.01) {
     let bStep = texel * 6.5;
     var bloom = textureSample(sceneTex, sceneSampler, uv + vec2<f32>( bStep.x,  bStep.y)).rgb;
@@ -276,11 +241,9 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     rgb = 1.0 - (1.0 - rgb) * (1.0 - bloom * hiMask * g.p3.w * 0.52);
   }
 
-  // Exposure & Brightness
   rgb = rgb * pow(2.0, g.p1.x * 1.25);
   rgb = rgb + vec3<f32>(g.p0.x * 0.45);
 
-  // 3-Way Color Wheels: Lift (shadows), Gamma (midtones), Gain (highlights)
   let lift = g.liftTime.xyz;
   let gamma = g.gammaGuide.xyz;
   let gain = g.gainInvW.xyz;
@@ -290,25 +253,21 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let gammaExp = clamp(vec3<f32>(1.0) - gamma * 0.85, vec3<f32>(0.35), vec3<f32>(2.4));
   rgb = pow(safeRgb, gammaExp);
 
-  // Highlights & Shadows recovery
   let luma0 = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
   let shadowMask = 1.0 - smoothstep(0.0, 0.55, luma0);
   let highMask = smoothstep(0.45, 1.0, luma0);
   rgb += vec3<f32>(g.p2.x * 0.35 * shadowMask);
   rgb += vec3<f32>(g.p1.w * 0.35 * highMask);
 
-  // Contrast around perceptual 0.5 pivot
   let contrastMul = 1.0 + g.p0.y * 0.95;
   rgb = (rgb - vec3<f32>(0.5)) * contrastMul + vec3<f32>(0.5);
 
-  // Temperature (warm/cool) & Tint (green/magenta)
   let temp = g.p1.y * 0.24;
   let tint = g.p1.z * 0.2;
   rgb.r += temp + tint * 0.5;
   rgb.g -= tint * 0.75;
   rgb.b -= temp - tint * 0.5;
 
-  // Saturation + Skin-Safe Vibrance
   let luma1 = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
   let satMul = max(0.0, 1.0 + g.p0.z);
   rgb = mix(vec3<f32>(luma1), rgb, satMul);
@@ -322,7 +281,6 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     rgb = mix(vec3<f32>(luma2), rgb, 1.0 + vibBoost);
   }
 
-  // VHS scanlines & rolling tracking band
   if (g.p3.z > 0.01) {
     let scan = sin(in.pos.y * 1.65) * 0.5 + 0.5;
     rgb *= 1.0 - (0.16 * g.p3.z * scan);
@@ -331,20 +289,17 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     rgb += vec3<f32>(trackBar);
   }
 
-  // Procedural GPU Film Grain
   if (g.p3.y > 0.01) {
     let n = (hash12(floor(in.pos.xy), fract(timeSec * 60.0)) - 0.5) * 0.18 * g.p3.y;
     rgb += vec3<f32>(n);
   }
 
-  // Smooth Radial Vignette
   if (g.p3.x > 0.01) {
     let d = distance(uv, vec2<f32>(0.5, 0.5));
     let vig = smoothstep(0.32, 0.88, d) * g.p3.x * 0.82;
     rgb *= (1.0 - vig);
   }
 
-  // Optional Title Safe Guides rendered cleanly in GPU shader
   if (g.gammaGuide.w > 0.5) {
     let px = in.pos.x;
     let py = in.pos.y;
@@ -378,98 +333,10 @@ interface CachedGpuTexture {
 }
 
 export interface ScopeHistogramData {
-  luma: number[]; // 32 bins (0..1)
-  red: number[]; // 32 bins
-  green: number[]; // 32 bins
-  blue: number[]; // 32 bins
-}
-
-interface AggregatedGrade {
-  brightness: number;
-  contrast: number;
-  saturation: number;
-  vibrance: number;
-  exposure: number;
-  temperature: number;
-  tint: number;
-  highlights: number;
-  shadows: number;
-  sharpen: number;
-  chromatic: number;
-  blur: number;
-  vignette: number;
-  grain: number;
-  vhs: number;
-  glow: number;
-  lift: [number, number, number];
-  gamma: [number, number, number];
-  gain: [number, number, number];
-}
-
-function aggregateEffectsAtTime(
-  clips: TimelineClip[],
-  currentTime: number
-): AggregatedGrade {
-  const out: AggregatedGrade = {
-    brightness: 0,
-    contrast: 0,
-    saturation: 0,
-    vibrance: 0,
-    exposure: 0,
-    temperature: 0,
-    tint: 0,
-    highlights: 0,
-    shadows: 0,
-    sharpen: 0,
-    chromatic: 0,
-    blur: 0,
-    vignette: 0,
-    grain: 0,
-    vhs: 0,
-    glow: 0,
-    lift: [0, 0, 0],
-    gamma: [0, 0, 0],
-    gain: [0, 0, 0],
-  };
-
-  for (const clip of clips) {
-    if (!clip.effect) continue;
-    const fx: EffectProps = clip.effect;
-    const k = clamp(evaluateClipEffectIntensity(clip, currentTime), 0, 100) / 100;
-    out.brightness += (fx.brightness / 100) * k;
-    out.contrast += (fx.contrast / 100) * k;
-    out.saturation += (fx.saturation / 100) * k;
-    out.vibrance += ((fx.vibrance ?? 0) / 100) * k;
-    out.exposure += (fx.exposure / 100) * k;
-    out.temperature += (fx.temperature / 100) * k;
-    out.tint += ((fx.tint ?? 0) / 100) * k;
-    out.highlights += ((fx.highlights ?? 0) / 100) * k;
-    out.shadows += ((fx.shadows ?? 0) / 100) * k;
-    out.sharpen = Math.max(out.sharpen, ((fx.sharpen ?? 0) / 100) * k);
-    out.chromatic = Math.max(out.chromatic, ((fx.chromatic ?? 0) / 100) * k);
-    out.blur += fx.blur * k;
-    out.vignette = Math.max(out.vignette, (fx.vignette / 100) * k);
-    out.grain = Math.max(out.grain, (fx.grain / 100) * k);
-    if (fx.preset === 'vhs') out.vhs = Math.max(out.vhs, k);
-    if (fx.preset === 'glow') out.glow = Math.max(out.glow, k);
-    if (fx.lift) {
-      out.lift[0] += fx.lift[0] * k;
-      out.lift[1] += fx.lift[1] * k;
-      out.lift[2] += fx.lift[2] * k;
-    }
-    if (fx.gamma) {
-      out.gamma[0] += fx.gamma[0] * k;
-      out.gamma[1] += fx.gamma[1] * k;
-      out.gamma[2] += fx.gamma[2] * k;
-    }
-    if (fx.gain) {
-      out.gain[0] += fx.gain[0] * k;
-      out.gain[1] += fx.gain[1] * k;
-      out.gain[2] += fx.gain[2] * k;
-    }
-  }
-
-  return out;
+  luma: number[];
+  red: number[];
+  green: number[];
+  blue: number[];
 }
 
 function drawRoundedRectPath(
@@ -495,27 +362,28 @@ export class HybridCompositor {
   private backend: RenderBackend = 'canvas2d';
   private adapterName = 'Canvas 2D Software';
 
-  // WebGPU resources
+  // Tier 1: WebGPU
   private device: GPUDevice | null = null;
   private gpuCtx: GPUCanvasContext | null = null;
-  private format: GPUTextureFormat = 'bgra8unorm';
   private sampler: GPUSampler | null = null;
   private layer2DPipeline: GPURenderPipeline | null = null;
   private layerExtPipeline: GPURenderPipeline | null = null;
   private postGradePipeline: GPURenderPipeline | null = null;
+  private textOverlayPipeline: GPURenderPipeline | null = null;
   private gradeUniformBuf: GPUBuffer | null = null;
   private layerUniformPool: GPUBuffer[] = [];
   private sceneTexture: GPUTexture | null = null;
   private sceneWidth = 0;
   private sceneHeight = 0;
-
-  // GPU Texture caches
   private imageTexCache = new Map<string, CachedGpuTexture>();
   private textTexCache = new Map<string, CachedGpuTexture>();
   private textRasterCanvas: HTMLCanvasElement | null = null;
   private measureCanvas: HTMLCanvasElement | null = null;
 
-  // Fallback Canvas 2D context
+  // Tier 2: WebGL2 GLSL 300 es
+  private webgl2: WebGL2Compositor | null = null;
+
+  // Tier 3: Canvas 2D
   private ctx2d: CanvasRenderingContext2D | null = null;
   private disposed = false;
 
@@ -531,8 +399,9 @@ export class HybridCompositor {
     return this.adapterName;
   }
 
-  async init(preferWebGPU = true): Promise<{ backend: RenderBackend; adapterName: string }> {
-    if (preferWebGPU && typeof navigator !== 'undefined' && navigator.gpu) {
+  async init(preferGPU = true): Promise<{ backend: RenderBackend; adapterName: string }> {
+    // Tier 1: Try WebGPU WGSL
+    if (preferGPU && typeof navigator !== 'undefined' && navigator.gpu) {
       try {
         const adapter = await navigator.gpu.requestAdapter({
           powerPreference: 'high-performance',
@@ -550,7 +419,6 @@ export class HybridCompositor {
 
             this.device = device;
             this.gpuCtx = gpuCtx;
-            this.format = format;
             this.backend = 'webgpu';
 
             const info = adapter.info;
@@ -560,24 +428,37 @@ export class HybridCompositor {
               'WebGPU Hardware GPU';
 
             this.setupWebGPUPipelines(device, format);
-
-            device.lost.then(() => {
-              if (!this.disposed) {
-                this.backend = 'canvas2d';
-                this.adapterName = 'Canvas 2D (Recovered)';
-              }
-            });
-
             return { backend: this.backend, adapterName: this.adapterName };
           }
         }
       } catch {
-        // Fall back seamlessly to Canvas 2D
+        // Fall through to Tier 2 WebGL2
       }
     }
 
+    // Tier 2: Try WebGL2 GLSL 300 es (1:1 shader parity!)
+    if (preferGPU) {
+      try {
+        const gl = this.canvas.getContext('webgl2', {
+          alpha: false,
+          antialias: false,
+          preserveDrawingBuffer: true,
+          powerPreference: 'high-performance',
+        });
+        if (gl && !this.disposed) {
+          this.webgl2 = new WebGL2Compositor(gl);
+          this.backend = 'webgl2';
+          this.adapterName = this.webgl2.rendererName;
+          return { backend: this.backend, adapterName: this.adapterName };
+        }
+      } catch {
+        // Fall through to Tier 3 Canvas 2D
+      }
+    }
+
+    // Tier 3: Canvas 2D Software Fallback
     this.backend = 'canvas2d';
-    this.adapterName = 'Canvas 2D Hardware-Composited';
+    this.adapterName = 'Canvas 2D Compositor';
     this.ctx2d = this.canvas.getContext('2d', { alpha: false });
     return { backend: this.backend, adapterName: this.adapterName };
   }
@@ -590,42 +471,20 @@ export class HybridCompositor {
       addressModeV: 'clamp-to-edge',
     });
 
-    const layer2DModule = device.createShaderModule({
-      label: 'Layer2DShader',
-      code: LAYER_2D_WGSL,
-    });
-    const layerExtModule = device.createShaderModule({
-      label: 'LayerExternalVideoShader',
-      code: LAYER_EXTERNAL_WGSL,
-    });
-    const postModule = device.createShaderModule({
-      label: 'PostGrade4KShader',
-      code: POST_GRADE_WGSL,
-    });
+    const layer2DModule = device.createShaderModule({ label: 'Layer2DShader', code: LAYER_2D_WGSL });
+    const layerExtModule = device.createShaderModule({ label: 'LayerExtShader', code: LAYER_EXTERNAL_WGSL });
+    const postModule = device.createShaderModule({ label: 'PostGrade4KShader', code: POST_GRADE_WGSL });
 
     const alphaBlend = {
-      color: {
-        srcFactor: 'src-alpha',
-        dstFactor: 'one-minus-src-alpha',
-        operation: 'add',
-      },
-      alpha: {
-        srcFactor: 'one',
-        dstFactor: 'one-minus-src-alpha',
-        operation: 'add',
-      },
+      color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
     };
 
-    // Renders layers into intermediate rgba8unorm scene buffer
     this.layer2DPipeline = device.createRenderPipeline({
       label: 'Layer2DPipeline',
       layout: 'auto',
       vertex: { module: layer2DModule, entryPoint: 'vs_main' },
-      fragment: {
-        module: layer2DModule,
-        entryPoint: 'fs_main',
-        targets: [{ format: 'rgba8unorm', blend: alphaBlend }],
-      },
+      fragment: { module: layer2DModule, entryPoint: 'fs_main', targets: [{ format: 'rgba8unorm', blend: alphaBlend }] },
       primitive: { topology: 'triangle-list' },
     });
 
@@ -633,44 +492,29 @@ export class HybridCompositor {
       label: 'LayerExternalVideoPipeline',
       layout: 'auto',
       vertex: { module: layerExtModule, entryPoint: 'vs_main' },
-      fragment: {
-        module: layerExtModule,
-        entryPoint: 'fs_main',
-        targets: [{ format: 'rgba8unorm', blend: alphaBlend }],
-      },
+      fragment: { module: layerExtModule, entryPoint: 'fs_main', targets: [{ format: 'rgba8unorm', blend: alphaBlend }] },
       primitive: { topology: 'triangle-list' },
     });
 
-    // Post-processing color grade pass into swapchain format
     this.postGradePipeline = device.createRenderPipeline({
       label: 'PostGradePipeline',
       layout: 'auto',
       vertex: { module: postModule, entryPoint: 'vs_main' },
-      fragment: {
-        module: postModule,
-        entryPoint: 'fs_main',
-        targets: [{ format: swapFormat }],
-      },
+      fragment: { module: postModule, entryPoint: 'fs_main', targets: [{ format: swapFormat }] },
       primitive: { topology: 'triangle-list' },
     });
 
-    // Dedicated text overlay pipeline directly onto swapchain (stays crisp after grading!)
     this.textOverlayPipeline = device.createRenderPipeline({
       label: 'TextOverlayPipeline',
       layout: 'auto',
       vertex: { module: layer2DModule, entryPoint: 'vs_main' },
-      fragment: {
-        module: layer2DModule,
-        entryPoint: 'fs_main',
-        targets: [{ format: swapFormat, blend: alphaBlend }],
-      },
+      fragment: { module: layer2DModule, entryPoint: 'fs_main', targets: [{ format: swapFormat, blend: alphaBlend }] },
       primitive: { topology: 'triangle-list' },
     });
 
-    // Pre-allocate uniform buffers (zero allocations during 60fps render loop!)
     this.gradeUniformBuf = device.createBuffer({
       label: 'GradeUniforms',
-      size: 128, // 8 * vec4<f32> = 32 floats = 128 bytes
+      size: 128,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -679,20 +523,16 @@ export class HybridCompositor {
       this.layerUniformPool.push(
         device.createBuffer({
           label: `LayerUniform_${i}`,
-          size: 48, // 3 * vec4<f32> = 12 floats = 48 bytes
+          size: 48,
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         })
       );
     }
   }
 
-  private textOverlayPipeline: GPURenderPipeline | null = null;
-
   private ensureSceneTexture(width: number, height: number) {
     if (!this.device) return;
-    if (this.sceneTexture && this.sceneWidth === width && this.sceneHeight === height) {
-      return;
-    }
+    if (this.sceneTexture && this.sceneWidth === width && this.sceneHeight === height) return;
     this.sceneTexture?.destroy();
     this.sceneTexture = this.device.createTexture({
       label: 'SceneIntermediate4K',
@@ -707,10 +547,7 @@ export class HybridCompositor {
     this.sceneHeight = height;
   }
 
-  private getOrUploadImageTexture(
-    mediaId: string,
-    img: HTMLImageElement
-  ): CachedGpuTexture | null {
+  private getOrUploadImageTexture(mediaId: string, img: HTMLImageElement): CachedGpuTexture | null {
     if (!this.device || !img.complete || img.naturalWidth === 0) return null;
     const hash = `${img.src}_${img.naturalWidth}x${img.naturalHeight}`;
     const existing = this.imageTexCache.get(mediaId);
@@ -723,16 +560,9 @@ export class HybridCompositor {
       label: `ImageTex_${mediaId}`,
       size: [w, h],
       format: 'rgba8unorm',
-      usage:
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_DST |
-        GPUTextureUsage.RENDER_ATTACHMENT,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
     });
-    this.device.queue.copyExternalImageToTexture(
-      { source: img },
-      { texture },
-      [w, h]
-    );
+    this.device.queue.copyExternalImageToTexture({ source: img }, { texture }, [w, h]);
     const entry = { texture, width: w, height: h, hash };
     this.imageTexCache.set(mediaId, entry);
     return entry;
@@ -744,9 +574,7 @@ export class HybridCompositor {
     canvasHeight: number
   ): { cached: CachedGpuTexture; unscaledW: number; unscaledH: number } | null {
     if (!this.device) return null;
-    if (!this.textRasterCanvas) {
-      this.textRasterCanvas = document.createElement('canvas');
-    }
+    if (!this.textRasterCanvas) this.textRasterCanvas = document.createElement('canvas');
     const ctx = this.textRasterCanvas.getContext('2d');
     if (!ctx) return null;
 
@@ -759,61 +587,35 @@ export class HybridCompositor {
     ctx.font = `${fontStyle} ${style.fontWeight} ${baseFontSizePx}px ${resolvedFont}`;
     const lines = text.split('\n');
     let maxW = 0;
-    for (const line of lines) {
-      maxW = Math.max(maxW, ctx.measureText(line).width);
-    }
+    for (const line of lines) maxW = Math.max(maxW, ctx.measureText(line).width);
     const lineH = baseFontSizePx * (style.lineHeight || 1.25);
     const padX = baseFontSizePx * 0.42;
     const padY = baseFontSizePx * 0.24;
     const unscaledW = Math.max(40, Math.ceil(maxW + padX * 2));
     const unscaledH = Math.max(24, Math.ceil(lines.length * lineH + padY * 2));
-
-    // Oversample slightly for crisp rotated captions at 4K
     const margin = Math.ceil(baseFontSizePx * 0.35);
     const texW = Math.min(3840, unscaledW + margin * 2);
     const texH = Math.min(2160, unscaledH + margin * 2);
 
     const hash = [
-      text,
-      style.fontFamily,
-      style.fontWeight,
-      style.fontSize,
-      style.italic,
-      style.color,
-      style.opacity,
-      style.dropShadow,
-      style.background,
-      style.backgroundColor,
-      style.backgroundOpacity,
-      style.align,
-      style.lineHeight,
-      texW,
-      texH,
+      text, style.fontFamily, style.fontWeight, style.fontSize, style.italic,
+      style.color, style.opacity, style.dropShadow, style.background,
+      style.backgroundColor, style.backgroundOpacity, style.align, style.lineHeight, texW, texH,
     ].join('|');
 
     const existing = this.textTexCache.get(clip.id);
-    if (existing && existing.hash === hash) {
-      return { cached: existing, unscaledW: texW, unscaledH: texH };
-    }
+    if (existing && existing.hash === hash) return { cached: existing, unscaledW: texW, unscaledH: texH };
 
     this.textRasterCanvas.width = texW;
     this.textRasterCanvas.height = texH;
     ctx.clearRect(0, 0, texW, texH);
 
     const alpha = clamp((style.opacity ?? 100) / 100, 0, 1);
-
     if (style.background) {
       ctx.save();
       ctx.globalAlpha = alpha * clamp((style.backgroundOpacity ?? 88) / 100, 0, 1);
       ctx.fillStyle = style.backgroundColor || '#000000';
-      drawRoundedRectPath(
-        ctx,
-        margin,
-        margin,
-        unscaledW,
-        unscaledH,
-        Math.max(4, baseFontSizePx * 0.14)
-      );
+      drawRoundedRectPath(ctx, margin, margin, unscaledW, unscaledH, Math.max(4, baseFontSizePx * 0.14));
       ctx.fill();
       ctx.restore();
     }
@@ -834,16 +636,8 @@ export class HybridCompositor {
 
     const totalTextH = lines.length * lineH;
     const startY = texH / 2 - totalTextH / 2 + lineH / 2;
-    const alignX =
-      style.align === 'left'
-        ? margin + padX
-        : style.align === 'right'
-        ? texW - margin - padX
-        : texW / 2;
-
-    lines.forEach((line, i) => {
-      ctx.fillText(line, alignX, startY + i * lineH);
-    });
+    const alignX = style.align === 'left' ? margin + padX : style.align === 'right' ? texW - margin - padX : texW / 2;
+    lines.forEach((line, i) => ctx.fillText(line, alignX, startY + i * lineH));
     ctx.restore();
 
     existing?.texture.destroy();
@@ -851,39 +645,20 @@ export class HybridCompositor {
       label: `TextTex_${clip.id}`,
       size: [texW, texH],
       format: 'rgba8unorm',
-      usage:
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_DST |
-        GPUTextureUsage.RENDER_ATTACHMENT,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
     });
-    this.device.queue.copyExternalImageToTexture(
-      { source: this.textRasterCanvas },
-      { texture },
-      [texW, texH]
-    );
+    this.device.queue.copyExternalImageToTexture({ source: this.textRasterCanvas }, { texture }, [texW, texH]);
     const entry = { texture, width: texW, height: texH, hash };
     this.textTexCache.set(clip.id, entry);
     return { cached: entry, unscaledW: texW, unscaledH: texH };
   }
 
-  measureTextForDisplay(
-    clip: TimelineClip,
-    displayWidth: number,
-    displayHeight: number,
-    currentTime: number
-  ) {
-    if (!this.measureCanvas) {
-      this.measureCanvas = document.createElement('canvas');
-    }
+  measureTextForDisplay(clip: TimelineClip, displayWidth: number, displayHeight: number, currentTime: number) {
+    if (!this.measureCanvas) this.measureCanvas = document.createElement('canvas');
     const ctx = this.measureCanvas.getContext('2d');
     if (!ctx) return null;
     const animatedTransform = evaluateClipTransform(clip, currentTime);
-    return measureTextClipBox(
-      ctx,
-      { ...clip, transform: animatedTransform },
-      displayWidth,
-      displayHeight
-    );
+    return measureTextClipBox(ctx, { ...clip, transform: animatedTransform }, displayWidth, displayHeight);
   }
 
   render(
@@ -892,7 +667,7 @@ export class HybridCompositor {
     sequence: Sequence,
     currentTime: number,
     mediaMap: Map<string, MediaItem>,
-    options?: { isPlaying?: boolean; safeGuides?: boolean }
+    options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean }
   ): number {
     const t0 = performance.now();
 
@@ -900,6 +675,18 @@ export class HybridCompositor {
       this.canvas.width = width;
       this.canvas.height = height;
     }
+
+    const visibleTrackIds = new Set(sequence.tracks.filter((t) => !t.hidden).map((t) => t.id));
+    const activeEffects = sequence.clips.filter(
+      (c) =>
+        !c.disabled &&
+        c.type === 'effect' &&
+        c.effect &&
+        visibleTrackIds.has(c.trackId) &&
+        currentTime >= c.startTime &&
+        currentTime <= c.startTime + c.duration
+    );
+    const grade = aggregateEffectsAtTime(activeEffects, currentTime);
 
     if (
       this.backend === 'webgpu' &&
@@ -912,13 +699,12 @@ export class HybridCompositor {
       this.textOverlayPipeline &&
       this.gradeUniformBuf
     ) {
-      this.renderWebGPU(width, height, sequence, currentTime, mediaMap, options);
+      this.renderWebGPU(width, height, sequence, currentTime, mediaMap, grade, options);
+    } else if (this.backend === 'webgl2' && this.webgl2) {
+      this.webgl2.render(width, height, sequence, currentTime, mediaMap, grade, options);
     } else {
-      if (!this.ctx2d) {
-        this.ctx2d = this.canvas.getContext('2d', { alpha: false });
-      }
+      if (!this.ctx2d) this.ctx2d = this.canvas.getContext('2d', { alpha: false });
       if (this.ctx2d) {
-        // Apply keyframed transforms cleanly before Canvas2D fallback render
         const evaluatedSeq: Sequence = {
           ...sequence,
           clips: sequence.clips.map((c) => {
@@ -926,9 +712,7 @@ export class HybridCompositor {
             return {
               ...c,
               transform: evaluateClipTransform(c, currentTime),
-              effect: c.effect
-                ? { ...c.effect, intensity: evaluateClipEffectIntensity(c, currentTime) }
-                : undefined,
+              effect: c.effect ? { ...c.effect, intensity: evaluateClipEffectIntensity(c, currentTime) } : undefined,
             };
           }),
         };
@@ -945,7 +729,8 @@ export class HybridCompositor {
     sequence: Sequence,
     currentTime: number,
     mediaMap: Map<string, MediaItem>,
-    options?: { isPlaying?: boolean; safeGuides?: boolean }
+    grade: ReturnType<typeof aggregateEffectsAtTime>,
+    options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean }
   ) {
     const device = this.device!;
     const gpuCtx = this.gpuCtx!;
@@ -966,9 +751,6 @@ export class HybridCompositor {
         currentTime <= c.startTime + c.duration
     );
 
-    const activeEffects = activeClips.filter((c) => c.type === 'effect' && c.effect);
-    const grade = aggregateEffectsAtTime(activeEffects, currentTime);
-
     const activeVisuals = activeClips
       .filter((c) => c.type === 'video' && c.mediaId)
       .sort((a, b) => (trackOrder.get(b.trackId) ?? 0) - (trackOrder.get(a.trackId) ?? 0));
@@ -981,9 +763,7 @@ export class HybridCompositor {
     const canvasAspect = width / Math.max(1, height);
     let uniformCursor = 0;
 
-    // ------------------------------------------------------------------
-    // PASS 1: Composite all Video/Image layers into `sceneTexture`
-    // ------------------------------------------------------------------
+    // PASS 1: Composite Video/Image layers into sceneTexture
     const scenePass = encoder.beginRenderPass({
       colorAttachments: [
         {
@@ -1000,7 +780,7 @@ export class HybridCompositor {
       const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
       if (!media) continue;
       const loaded = mediaCache.get(media);
-      if (!loaded || !loaded.ready) continue;
+      if (!loaded) continue;
 
       const speed = clip.audio?.speed ?? 1;
       const localTime = (currentTime - clip.startTime) * speed;
@@ -1012,37 +792,39 @@ export class HybridCompositor {
       let srcW = 1920;
       let srcH = 1080;
 
-      if (loaded.kind === 'video' && loaded.videoEl && loaded.videoEl.readyState >= 2) {
-        const v = loaded.videoEl;
-        if (Math.abs(v.currentTime - sourceTime) > (options?.isPlaying ? 0.22 : 0.033)) {
+      if (loaded.kind === 'video' && loaded.videoEl) {
+        mediaCache.syncVideoElement(loaded.videoEl, sourceTime, Boolean(options?.isPlaying), speed);
+        if (loaded.videoEl.readyState >= 2) {
           try {
-            v.currentTime = sourceTime;
+            externalTex = device.importExternalTexture({ source: loaded.videoEl });
+            isExternalVideo = true;
+            srcW = loaded.videoEl.videoWidth || 1920;
+            srcH = loaded.videoEl.videoHeight || 1080;
           } catch {
-            // ignore seek contention
+            // Fall back to poster if frame not ready
           }
         }
-        try {
-          externalTex = device.importExternalTexture({ source: v });
-          isExternalVideo = true;
-          srcW = v.videoWidth || 1920;
-          srcH = v.videoHeight || 1080;
-        } catch {
-          continue;
+        if (!externalTex && loaded.fallbackImageEl && loaded.fallbackImageEl.complete) {
+          cachedImg = this.getOrUploadImageTexture(`${media.id}_thumb`, loaded.fallbackImageEl);
+          if (cachedImg) {
+            srcW = cachedImg.width;
+            srcH = cachedImg.height;
+          }
         }
-      } else if (loaded.imageEl) {
+      } else if (loaded.imageEl && loaded.ready) {
         cachedImg = this.getOrUploadImageTexture(media.id, loaded.imageEl);
-        if (!cachedImg) continue;
-        srcW = cachedImg.width;
-        srcH = cachedImg.height;
-      } else {
-        continue;
+        if (cachedImg) {
+          srcW = cachedImg.width;
+          srcH = cachedImg.height;
+        }
       }
+
+      if (!isExternalVideo && !cachedImg) continue;
 
       const tr = evaluateClipTransform(clip, currentTime);
 
-      // Transitions math
       let transAlpha = 1;
-      let transOffsetX = 0; // normalized -1..1
+      let transOffsetX = 0;
       let transScaleMul = 1;
       let transBlur = 0;
       let wipeFraction = 1.01;
@@ -1052,26 +834,12 @@ export class HybridCompositor {
         const p = clamp(localTime / Math.max(0.05, clip.transitionIn.duration), 0, 1);
         const ease = 1 - Math.pow(1 - p, 3);
         switch (clip.transitionIn.type) {
-          case 'cross-dissolve':
-            transAlpha *= ease;
-            break;
-          case 'dip-black':
-            dipDarkness = Math.max(dipDarkness, 1 - ease);
-            break;
-          case 'slide-left':
-            transOffsetX += (1 - ease) * 1.25;
-            break;
-          case 'zoom-in':
-            transScaleMul *= 0.84 + 0.16 * ease;
-            transAlpha *= ease;
-            break;
-          case 'wipe-right':
-            wipeFraction = ease;
-            break;
-          case 'blur-fade':
-            transBlur += (1 - ease) * 0.014;
-            transAlpha *= ease;
-            break;
+          case 'cross-dissolve': transAlpha *= ease; break;
+          case 'dip-black': dipDarkness = Math.max(dipDarkness, 1 - ease); break;
+          case 'slide-left': transOffsetX += (1 - ease) * 1.25; break;
+          case 'zoom-in': transScaleMul *= 0.84 + 0.16 * ease; transAlpha *= ease; break;
+          case 'wipe-right': wipeFraction = ease; break;
+          case 'blur-fade': transBlur += (1 - ease) * 0.014; transAlpha *= ease; break;
         }
       }
 
@@ -1080,78 +848,24 @@ export class HybridCompositor {
         const p = clamp(timeLeft / Math.max(0.05, clip.transitionOut.duration), 0, 1);
         const ease = 1 - Math.pow(1 - p, 3);
         switch (clip.transitionOut.type) {
-          case 'cross-dissolve':
-            transAlpha *= ease;
-            break;
-          case 'dip-black':
-            dipDarkness = Math.max(dipDarkness, 1 - ease);
-            break;
-          case 'slide-left':
-            transOffsetX -= (1 - ease) * 1.25;
-            break;
-          case 'zoom-in':
-            transScaleMul *= 1 + (1 - ease) * 0.14;
-            transAlpha *= ease;
-            break;
-          case 'wipe-right':
-            wipeFraction = Math.min(wipeFraction, ease);
-            break;
-          case 'blur-fade':
-            transBlur += (1 - ease) * 0.014;
-            transAlpha *= ease;
-            break;
+          case 'cross-dissolve': transAlpha *= ease; break;
+          case 'dip-black': dipDarkness = Math.max(dipDarkness, 1 - ease); break;
+          case 'slide-left': transOffsetX -= (1 - ease) * 1.25; break;
+          case 'zoom-in': transScaleMul *= 1 + (1 - ease) * 0.14; transAlpha *= ease; break;
+          case 'wipe-right': wipeFraction = Math.min(wipeFraction, ease); break;
+          case 'blur-fade': transBlur += (1 - ease) * 0.014; transAlpha *= ease; break;
         }
       }
 
-      // Subtle smooth 60fps demo motion
-      let motionScale = 1;
-      let motionShiftX = 0;
-      let motionShiftY = 0;
-      if (media.isDemoStillVideo) {
-        const t = sourceTime;
-        switch (media.demoMotion) {
-          case 'talking':
-            motionScale = 1.02 + Math.sin(t * 0.55) * 0.012;
-            motionShiftX = Math.sin(t * 0.42) * 0.008;
-            motionShiftY = Math.cos(t * 0.68) * 0.006;
-            break;
-          case 'pan-right':
-            motionScale = 1.09;
-            motionShiftX = ((t / Math.max(1, media.duration)) - 0.5) * -0.14;
-            break;
-          case 'zoom-in':
-            motionScale = 1.0 + Math.min(0.14, t * 0.009);
-            break;
-          case 'drift':
-            motionScale = 1.07;
-            motionShiftX = Math.sin(t * 0.35) * 0.05;
-            motionShiftY = Math.cos(t * 0.25) * 0.028;
-            break;
-          case 'shimmer':
-            motionScale = 1.03 + Math.sin(t * 0.4) * 0.018;
-            motionShiftY = Math.sin(t * 0.5) * 0.016;
-            break;
-        }
-      }
-
-      // Cover-fit scale in NDC space
       const srcAspect = srcW / Math.max(1, srcH);
-      let fitScaleX = 1;
-      let fitScaleY = 1;
-      if (srcAspect > canvasAspect) {
-        fitScaleX = srcAspect / canvasAspect;
-      } else {
-        fitScaleY = canvasAspect / srcAspect;
-      }
-
-      const userScale = (tr.scale / 100) * transScaleMul * motionScale;
-      const ndcX = tr.x * 2 + transOffsetX + motionShiftX;
-      const ndcY = -(tr.y * 2) - motionShiftY;
+      const fitScaleX = srcAspect > canvasAspect ? srcAspect / canvasAspect : 1;
+      const fitScaleY = srcAspect > canvasAspect ? 1 : canvasAspect / srcAspect;
+      const userScale = (tr.scale / 100) * transScaleMul;
 
       const uBuf = this.layerUniformPool[uniformCursor++];
       const data = new Float32Array([
-        ndcX,
-        ndcY,
+        tr.x * 2 + transOffsetX,
+        -(tr.y * 2),
         fitScaleX * userScale,
         fitScaleY * userScale,
         -(tr.rotation * Math.PI) / 180,
@@ -1194,42 +908,16 @@ export class HybridCompositor {
 
     scenePass.end();
 
-    // ------------------------------------------------------------------
     // PASS 2 & 3: Pro Color Grade Shader + Crisp Text Overlays -> Swapchain
-    // ------------------------------------------------------------------
     const gradeData = new Float32Array([
-      grade.brightness,
-      grade.contrast,
-      grade.saturation,
-      grade.vibrance,
-      grade.exposure,
-      grade.temperature,
-      grade.tint,
-      grade.highlights,
-      grade.shadows,
-      grade.sharpen,
-      grade.chromatic,
-      grade.blur,
-      grade.vignette,
-      grade.grain,
-      grade.vhs,
-      grade.glow,
-      grade.lift[0],
-      grade.lift[1],
-      grade.lift[2],
-      currentTime,
-      grade.gamma[0],
-      grade.gamma[1],
-      grade.gamma[2],
-      options?.safeGuides ? 1 : 0,
-      grade.gain[0],
-      grade.gain[1],
-      grade.gain[2],
-      1 / Math.max(1, width),
-      1 / Math.max(1, height),
-      width,
-      height,
-      0,
+      grade.brightness, grade.contrast, grade.saturation, grade.vibrance,
+      grade.exposure, grade.temperature, grade.tint, grade.highlights,
+      grade.shadows, grade.sharpen, grade.chromatic, grade.blur,
+      grade.vignette, grade.grain, grade.vhs, grade.glow,
+      grade.lift[0], grade.lift[1], grade.lift[2], currentTime,
+      grade.gamma[0], grade.gamma[1], grade.gamma[2], options?.safeGuides ? 1 : 0,
+      grade.gain[0], grade.gain[1], grade.gain[2], 1 / Math.max(1, width),
+      1 / Math.max(1, height), width, height, options?.splitCompare ? 0.5 : 0.0,
     ]);
     device.queue.writeBuffer(this.gradeUniformBuf!, 0, gradeData);
 
@@ -1257,7 +945,6 @@ export class HybridCompositor {
     finalPass.setBindGroup(0, postBg);
     finalPass.draw(6);
 
-    // Draw crisp GPU-cached text layers on top of graded scene
     for (const clip of activeTexts) {
       if (uniformCursor >= this.layerUniformPool.length) break;
       const uploaded = this.getOrUploadTextTexture(clip, width, height);
@@ -1267,23 +954,12 @@ export class HybridCompositor {
       const scaleFactor = clamp(tr.scale, 10, 400) / 100;
       const scaleX = (uploaded.unscaledW * scaleFactor) / width;
       const scaleY = (uploaded.unscaledH * scaleFactor) / height;
-      const ndcX = tr.x * 2;
-      const ndcY = -(tr.y * 2);
 
       const uBuf = this.layerUniformPool[uniformCursor++];
       const data = new Float32Array([
-        ndcX,
-        ndcY,
-        scaleX,
-        scaleY,
-        -(tr.rotation * Math.PI) / 180,
-        clamp((tr.opacity ?? 100) / 100, 0, 1),
-        1,
-        1,
-        1.05,
-        0,
-        0,
-        canvasAspect,
+        tr.x * 2, -(tr.y * 2), scaleX, scaleY,
+        -(tr.rotation * Math.PI) / 180, clamp((tr.opacity ?? 100) / 100, 0, 1), 1, 1,
+        1.05, 0, 0, canvasAspect,
       ]);
       device.queue.writeBuffer(uBuf, 0, data);
 
@@ -1306,6 +982,8 @@ export class HybridCompositor {
 
   dispose() {
     this.disposed = true;
+    this.webgl2?.dispose();
+    this.webgl2 = null;
     this.sceneTexture?.destroy();
     this.imageTexCache.forEach((v) => v.texture.destroy());
     this.imageTexCache.clear();
@@ -1319,7 +997,7 @@ export class HybridCompositor {
   }
 }
 
-// Lightweight live RGB + Luma Scope Sampler (runs offscreen at 96x54 in <0.4ms)
+// Live RGB + Luma Scope Sampler (uses exact GPU color grading parity!)
 let scopeCanvas: HTMLCanvasElement | null = null;
 
 export function sampleLiveHistogram(
@@ -1333,9 +1011,7 @@ export function sampleLiveHistogram(
   const green = new Array<number>(bins).fill(0);
   const blue = new Array<number>(bins).fill(0);
 
-  if (typeof document === 'undefined') {
-    return { luma, red, green, blue };
-  }
+  if (typeof document === 'undefined') return { luma, red, green, blue };
 
   if (!scopeCanvas) {
     scopeCanvas = document.createElement('canvas');
@@ -1345,8 +1021,27 @@ export function sampleLiveHistogram(
   const ctx = scopeCanvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return { luma, red, green, blue };
 
-  renderCanvas2DFrame(ctx, 96, 54, sequence, currentTime, mediaMap);
-  const imgData = ctx.getImageData(0, 0, 96, 54).data;
+  // Render ungraded visual scene to 96x54, then apply exact GPU grade math for true scope accuracy!
+  const visibleTrackIds = new Set(sequence.tracks.filter((t) => !t.hidden).map((t) => t.id));
+  const activeEffects = sequence.clips.filter(
+    (c) =>
+      !c.disabled &&
+      c.type === 'effect' &&
+      c.effect &&
+      visibleTrackIds.has(c.trackId) &&
+      currentTime >= c.startTime &&
+      currentTime <= c.startTime + c.duration
+  );
+  const grade = aggregateEffectsAtTime(activeEffects, currentTime);
+
+  const ungradedSeq: Sequence = {
+    ...sequence,
+    clips: sequence.clips.filter((c) => c.type === 'video'),
+  };
+  renderCanvas2DFrame(ctx, 96, 54, ungradedSeq, currentTime, mediaMap);
+  const img = ctx.getImageData(0, 0, 96, 54);
+  applyGradeToPixelBuffer(img.data, grade);
+  const imgData = img.data;
 
   let maxVal = 1;
   for (let i = 0; i < imgData.length; i += 4) {

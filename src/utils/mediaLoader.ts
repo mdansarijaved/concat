@@ -5,6 +5,7 @@ import { uid } from './timecode';
 export interface LoadedMediaAsset {
   kind: 'video' | 'image' | 'audio';
   imageEl?: HTMLImageElement;
+  fallbackImageEl?: HTMLImageElement;
   videoEl?: HTMLVideoElement;
   audioBuffer?: AudioBuffer;
   ready: boolean;
@@ -53,21 +54,95 @@ class MediaCacheManager {
       video.preload = 'auto';
       video.playsInline = true;
       video.muted = true;
+
+      let fallbackImg: HTMLImageElement | undefined;
+      if (item.thumbnailUrl) {
+        fallbackImg = new Image();
+        fallbackImg.crossOrigin = 'anonymous';
+        fallbackImg.onload = () => this.notify();
+        fallbackImg.src = item.thumbnailUrl;
+      }
+
       const entry: LoadedMediaAsset = {
         kind: 'video',
         videoEl: video,
+        fallbackImageEl: fallbackImg,
         ready: false,
       };
       this.cache.set(item.id, entry);
-      video.onloadeddata = () => {
+
+      const markReady = () => {
         entry.ready = true;
         this.notify();
       };
+
+      video.addEventListener('loadeddata', markReady);
+      video.addEventListener('canplay', markReady);
+      video.addEventListener('seeked', () => this.notify());
       video.src = item.url;
+      video.load();
       return entry;
     }
 
     return undefined;
+  }
+
+  // Hardware-friendly video sync: lets hardware decoder play continuously when playing,
+  // and cleanly seeks without thrashing when scrubbing or paused!
+  syncVideoElement(
+    video: HTMLVideoElement,
+    targetTime: number,
+    isPlaying: boolean,
+    playbackRate = 1
+  ) {
+    if (video.readyState < 1) return;
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 60;
+    const safeTarget = Math.min(Math.max(0, targetTime), Math.max(0.01, dur - 0.03));
+
+    if (isPlaying && playbackRate > 0) {
+      if (Math.abs(video.playbackRate - playbackRate) > 0.05) {
+        try {
+          video.playbackRate = Math.min(4, Math.max(0.25, playbackRate));
+        } catch {
+          // ignore
+        }
+      }
+      if (video.paused) {
+        if (Math.abs(video.currentTime - safeTarget) > 0.08) {
+          try {
+            video.currentTime = safeTarget;
+          } catch {
+            // ignore
+          }
+        }
+        video.play().catch(() => {});
+      } else if (Math.abs(video.currentTime - safeTarget) > 0.32 && !video.seeking) {
+        try {
+          video.currentTime = safeTarget;
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      if (!video.paused) {
+        video.pause();
+      }
+      if (Math.abs(video.currentTime - safeTarget) > 0.035 && !video.seeking) {
+        try {
+          video.currentTime = safeTarget;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  pauseAllVideos() {
+    this.cache.forEach((entry) => {
+      if (entry.videoEl && !entry.videoEl.paused) {
+        entry.videoEl.pause();
+      }
+    });
   }
 
   setAudioBuffer(mediaId: string, audioBuffer: AudioBuffer) {

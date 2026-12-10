@@ -47,7 +47,7 @@ export interface Keyframe {
 
 export type ClipKeyframes = Partial<Record<AnimatableProp, Keyframe[]>>;
 
-export type RenderBackend = 'webgpu' | 'canvas2d';
+export type RenderBackend = 'webgpu' | 'webgl2' | 'canvas2d';
 
 export interface EngineStats {
   backend: RenderBackend;

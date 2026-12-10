@@ -143,7 +143,12 @@ export function ExportModal({
       const durationToRender = Math.min(exportDuration, 60);
       const totalFrames = Math.max(1, Math.round(durationToRender * fps));
       setRenderMeta({
-        backend: backend === 'webgpu' ? 'WebGPU WGSL' : 'Canvas 2D',
+        backend:
+          backend === 'webgpu'
+            ? 'WebGPU WGSL'
+            : backend === 'webgl2'
+            ? 'WebGL2 GPU'
+            : 'Canvas 2D',
         frame: 0,
         totalFrames,
       });

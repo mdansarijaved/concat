@@ -91,6 +91,7 @@ export function PreviewPanel({
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
   const [quality, setQuality] = useState<QualityMode>('Half');
   const [preferWebGPU, setPreferWebGPU] = useState(true);
+  const [splitCompare, setSplitCompare] = useState(false);
   const [openMenu, setOpenMenu] = useState<'res' | 'guides' | 'aspect' | 'quality' | 'gpu' | null>(
     null
   );
@@ -115,12 +116,14 @@ export function PreviewPanel({
   const seqRef = useRef(sequence);
   const mediaMapRef = useRef(mediaMap);
   const safeGuidesRef = useRef(safeGuides);
+  const splitCompareRef = useRef(splitCompare);
   const qualityRef = useRef(quality);
   const selectedClipRef = useRef(selectedClip);
   const isEditingTimeRef = useRef(isEditingTime);
   seqRef.current = sequence;
   mediaMapRef.current = mediaMap;
   safeGuidesRef.current = safeGuides;
+  splitCompareRef.current = splitCompare;
   qualityRef.current = quality;
   selectedClipRef.current = selectedClip;
   isEditingTimeRef.current = isEditingTime;
@@ -213,6 +216,7 @@ export function PreviewPanel({
       const costMs = comp.render(w, h, seq, t, mediaMapRef.current, {
         isPlaying: playing,
         safeGuides: safeGuidesRef.current,
+        splitCompare: splitCompareRef.current,
       });
       playbackClock.recordRenderCost(costMs);
 
@@ -305,6 +309,7 @@ export function PreviewPanel({
     displayBox,
     quality,
     safeGuides,
+    splitCompare,
     selectedClip,
     mediaRevision,
     renderNow,
@@ -552,10 +557,21 @@ export function PreviewPanel({
               <span
                 className="gpu-dot"
                 style={{
-                  background: engineStats.backend === 'webgpu' ? '#4ade80' : '#f59e0b',
+                  background:
+                    engineStats.backend === 'webgpu'
+                      ? '#4ade80'
+                      : engineStats.backend === 'webgl2'
+                      ? '#38bdf8'
+                      : '#f59e0b',
                 }}
               />
-              <span>{engineStats.backend === 'webgpu' ? 'WebGPU' : 'Canvas2D'}</span>
+              <span>
+                {engineStats.backend === 'webgpu'
+                  ? 'WebGPU'
+                  : engineStats.backend === 'webgl2'
+                  ? 'WebGL2 GPU'
+                  : 'Canvas2D'}
+              </span>
               {isPlaying && (
                 <span style={{ color: 'var(--text-muted)', marginLeft: 2 }}>
                   {engineStats.fps}fps
@@ -564,20 +580,33 @@ export function PreviewPanel({
             </button>
 
             {openMenu === 'gpu' && (
-              <div className="dropdown-menu" style={{ minWidth: 248, padding: 10, gap: 7 }}>
+              <div className="dropdown-menu" style={{ minWidth: 292, padding: 10, gap: 7 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 11.5 }}>
                   <Cpu size={13} color="#a89bff" />
-                  <span>4K 60fps Render Engine</span>
+                  <span>4K 60fps Hardware Render Engine</span>
                 </div>
                 <div className="gpu-stat-row">
                   <span>Backend</span>
-                  <span style={{ color: engineStats.backend === 'webgpu' ? '#86efac' : '#fcd34d' }}>
-                    {engineStats.backend === 'webgpu' ? 'WebGPU WGSL' : 'Canvas 2D Fallback'}
+                  <span
+                    style={{
+                      color:
+                        engineStats.backend === 'webgpu'
+                          ? '#86efac'
+                          : engineStats.backend === 'webgl2'
+                          ? '#7dd3fc'
+                          : '#fcd34d',
+                    }}
+                  >
+                    {engineStats.backend === 'webgpu'
+                      ? 'WebGPU WGSL'
+                      : engineStats.backend === 'webgl2'
+                      ? 'WebGL2 GLSL 300 es'
+                      : 'Canvas 2D Fallback'}
                   </span>
                 </div>
                 <div className="gpu-stat-row">
                   <span>Adapter</span>
-                  <span style={{ maxWidth: 145, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ maxWidth: 185, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'right' }}>
                     {engineStats.adapterName}
                   </span>
                 </div>
@@ -605,7 +634,7 @@ export function PreviewPanel({
                     setOpenMenu(null);
                   }}
                 >
-                  <span>Use WebGPU Acceleration</span>
+                  <span>Hardware GPU Shaders</span>
                   <span style={{ color: preferWebGPU ? '#a89bff' : 'var(--text-muted)', fontSize: 10 }}>
                     {preferWebGPU ? 'ON' : 'OFF'}
                   </span>
@@ -651,43 +680,70 @@ export function PreviewPanel({
           )}
         </div>
 
-        {/* Right Framing / Guides Toggle */}
-        <div style={{ position: 'relative' }}>
+        {/* Right A|B Grade Compare + Guides Toggle */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           <button
-            className="compact-select-btn"
-            style={{ background: 'transparent', border: 'none' }}
-            onClick={() => setOpenMenu(openMenu === 'guides' ? null : 'guides')}
-            title="Preview Overlay Guides"
+            className={`gpu-pill-btn ${splitCompare ? 'ab-active' : ''}`}
+            style={{
+              borderColor: splitCompare ? 'var(--accent-violet)' : undefined,
+              color: splitCompare ? '#d8d0ff' : undefined,
+              background: splitCompare ? 'rgba(139, 124, 246, 0.22)' : undefined,
+            }}
+            title="Split-Screen Compare (Left: Original · Right: Graded)"
+            onClick={() => setSplitCompare((v) => !v)}
           >
-            <Frame size={14} />
-            <ChevronDown size={11} />
+            A|B
           </button>
-          {openMenu === 'guides' && (
-            <div className="dropdown-menu align-right" style={{ minWidth: 175 }}>
-              <button
-                className="dropdown-item"
-                onClick={() => {
-                  onToggleSafeGuides();
-                  setOpenMenu(null);
-                }}
-              >
-                <span>Title Safe Guides</span>
-                <span style={{ color: safeGuides ? '#a89bff' : 'var(--text-muted)', fontSize: 10 }}>
-                  {safeGuides ? 'ON' : 'OFF'}
-                </span>
-              </button>
-              <button
-                className="dropdown-item"
-                onClick={() => {
-                  setQuality('4K Native');
-                  setOpenMenu(null);
-                }}
-              >
-                <span>Force 4K Native Buffer</span>
-                {quality === '4K Native' && <span style={{ color: '#a89bff', fontSize: 10 }}>●</span>}
-              </button>
-            </div>
-          )}
+
+          <div style={{ position: 'relative' }}>
+            <button
+              className="compact-select-btn"
+              style={{ background: 'transparent', border: 'none' }}
+              onClick={() => setOpenMenu(openMenu === 'guides' ? null : 'guides')}
+              title="Preview Overlay Guides"
+            >
+              <Frame size={14} />
+              <ChevronDown size={11} />
+            </button>
+            {openMenu === 'guides' && (
+              <div className="dropdown-menu align-right" style={{ minWidth: 185 }}>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    onToggleSafeGuides();
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>Title Safe Guides</span>
+                  <span style={{ color: safeGuides ? '#a89bff' : 'var(--text-muted)', fontSize: 10 }}>
+                    {safeGuides ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setSplitCompare((v) => !v);
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>Before / After Split (A|B)</span>
+                  <span style={{ color: splitCompare ? '#a89bff' : 'var(--text-muted)', fontSize: 10 }}>
+                    {splitCompare ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setQuality('4K Native');
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>Force 4K Native Buffer</span>
+                  {quality === '4K Native' && <span style={{ color: '#a89bff', fontSize: 10 }}>●</span>}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

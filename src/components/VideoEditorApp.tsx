@@ -125,16 +125,18 @@ export function VideoEditorApp() {
     };
   }, [activeSequence, mediaMap]);
 
-  // Start / stop real Web Audio tracks when playback or shuttle changes
+  // Start / stop real Web Audio & hardware-decoded HTMLVideoElements when playback changes
   useEffect(() => {
     if (isPlaying) {
       audioEngine.startPlayback(activeSequence, playbackClock.time, mediaMap, shuttleRate);
     } else {
       audioEngine.stopAll();
+      mediaCache.pauseAllVideos();
     }
     return () => {
       if (!playbackClock.isPlaying) {
         audioEngine.stopAll();
+        mediaCache.pauseAllVideos();
       }
     };
   }, [isPlaying, shuttleRate, activeSequence, mediaMap]);

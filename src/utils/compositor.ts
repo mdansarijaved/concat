@@ -203,30 +203,30 @@ export function renderCompositeFrame(
     const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
     if (!media) continue;
     const loaded = mediaCache.get(media);
-    if (!loaded || !loaded.ready) continue;
+    if (!loaded) continue;
 
     const speed = clip.audio?.speed ?? 1;
     const localTime = (currentTime - clip.startTime) * speed;
     const sourceTime = clamp(localTime + clip.trimStart, 0, Math.max(0.1, media.duration));
 
-    // Sync real HTMLVideoElement cleanly
+    // Sync real HTMLVideoElement cleanly with instant poster fallback while buffering
     let sourceEl: HTMLImageElement | HTMLVideoElement | undefined;
     let srcW = 1920;
     let srcH = 1080;
 
     if (loaded.kind === 'video' && loaded.videoEl) {
       const v = loaded.videoEl;
-      if (Math.abs(v.currentTime - sourceTime) > (options?.isPlaying ? 0.25 : 0.04)) {
-        try {
-          v.currentTime = sourceTime;
-        } catch {
-          // ignore if video is seeking
-        }
+      mediaCache.syncVideoElement(v, sourceTime, Boolean(options?.isPlaying), speed);
+      if (v.readyState >= 2) {
+        sourceEl = v;
+        srcW = v.videoWidth || 1920;
+        srcH = v.videoHeight || 1080;
+      } else if (loaded.fallbackImageEl && loaded.fallbackImageEl.complete) {
+        sourceEl = loaded.fallbackImageEl;
+        srcW = loaded.fallbackImageEl.naturalWidth || 1920;
+        srcH = loaded.fallbackImageEl.naturalHeight || 1080;
       }
-      sourceEl = v;
-      srcW = v.videoWidth || 1920;
-      srcH = v.videoHeight || 1080;
-    } else if (loaded.imageEl) {
+    } else if (loaded.imageEl && loaded.ready) {
       sourceEl = loaded.imageEl;
       srcW = loaded.imageEl.naturalWidth || 1920;
       srcH = loaded.imageEl.naturalHeight || 1080;

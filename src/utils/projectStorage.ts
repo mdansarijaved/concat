@@ -1,6 +1,6 @@
 import { EditorState } from '../types/editor';
 
-const STORAGE_KEY = 'concat_studio_project_v2';
+const STORAGE_KEY = 'concat_studio_project_v3';
 
 export function saveProjectToStorage(state: EditorState) {
   if (typeof window === 'undefined') return;
