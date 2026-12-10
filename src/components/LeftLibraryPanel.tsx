@@ -29,7 +29,12 @@ import {
   TransitionType,
 } from '../types/editor';
 import {
-  EFFECT_PRESETS,
+  EFFECTS_CATALOG,
+  EFFECT_SUBGROUPS,
+  EffectSubGroup,
+  FILTERS_CATALOG,
+  FILTER_SUBGROUPS,
+  FilterSubGroup,
   TEXT_PRESETS,
   TRANSITION_PRESETS,
 } from '../data/initialProject';
@@ -63,27 +68,6 @@ const TOP_TABS: { id: LeftTabId; label: string; icon: React.ReactNode }[] = [
 ];
 
 type SortMode = 'recent' | 'name' | 'duration';
-type FilterGroup = 'all' | '35mm' | 'color' | 'stylized';
-
-const FILTER_GROUPS: Record<EffectPresetId, Exclude<FilterGroup, 'all'>> = {
-  vivid: 'color',
-  cinematic: 'color',
-  vhs: 'stylized',
-  glow: 'stylized',
-  vignette: 'stylized',
-  noir: 'stylized',
-  warm: 'color',
-  cool: 'color',
-  vintage: '35mm',
-  'high-contrast': 'color',
-  pastel: 'color',
-  'golden-hour': 'color',
-  'kodak-2383': '35mm',
-  'fuji-eterna': '35mm',
-  'teal-orange': '35mm',
-  'bleach-bypass': '35mm',
-  cyberpunk: 'stylized',
-};
 
 function MediaCardTile({
   item,
@@ -281,7 +265,8 @@ export function LeftLibraryPanel({
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterGroup, setFilterGroup] = useState<FilterGroup>('all');
+  const [effectGroup, setEffectGroup] = useState<'all' | EffectSubGroup>('all');
+  const [filterGroup, setFilterGroup] = useState<'all' | FilterSubGroup>('all');
 
   const counts = useMemo(() => {
     const standard = mediaLibrary.filter(
@@ -673,31 +658,48 @@ export function LeftLibraryPanel({
         </div>
       )}
 
-      {/* TAB 4: EFFECTS (Real Live-Graded Video Frame Previews + Live 4K Hover Preview!) */}
-      {activeTab === 'effects' && (
-        <div className="library-browser-wrap" onMouseLeave={() => onHoverEffectPreset(null)}>
-          <div className="library-search-bar">
-            <div className="library-search-input-wrap">
-              <Search size={12} color="var(--text-muted)" />
-              <input
-                className="library-search-input"
-                placeholder="Search optical & film effects…"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-              {searchQuery && (
-                <button onClick={() => setSearchQuery('')} style={{ color: 'var(--text-muted)', display: 'flex' }}>
-                  <X size={11} />
-                </button>
-              )}
-            </div>
-          </div>
+      {/* TAB 4: 50 EFFECTS (Real Live-Graded Optical & Stylized Frame Previews + Category Chips + Live 4K Hover!) */}
+      {activeTab === 'effects' && (() => {
+        const filteredEffects = EFFECTS_CATALOG.filter(
+          (e) => effectGroup === 'all' || e.subGroup === effectGroup
+        ).filter((e) => !q || e.label.toLowerCase().includes(q) || e.subGroup.includes(q));
 
-          <div className="asset-grid-3">
-            {Object.values(EFFECT_PRESETS)
-              .filter((e) => e.category === 'effect')
-              .filter((e) => !q || e.label.toLowerCase().includes(q))
-              .map((fx) => (
+        return (
+          <div className="library-browser-wrap" onMouseLeave={() => onHoverEffectPreset(null)}>
+            <div className="library-search-bar">
+              <div className="library-search-input-wrap">
+                <Search size={12} color="var(--text-muted)" />
+                <input
+                  className="library-search-input"
+                  placeholder={`Search ${EFFECTS_CATALOG.length} optical & stylized effects…`}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                {searchQuery && (
+                  <button onClick={() => setSearchQuery('')} style={{ color: 'var(--text-muted)', display: 'flex' }}>
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
+              <span style={{ fontSize: 10, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+                {filteredEffects.length}
+              </span>
+            </div>
+
+            <div className="filter-cat-strip">
+              {EFFECT_SUBGROUPS.map((g) => (
+                <button
+                  key={g.id}
+                  className={`filter-cat-pill ${effectGroup === g.id ? 'active' : ''}`}
+                  onClick={() => setEffectGroup(g.id)}
+                >
+                  {g.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="asset-grid-3">
+              {filteredEffects.map((fx) => (
                 <button
                   key={fx.preset}
                   className="look-tile"
@@ -720,55 +722,53 @@ export function LeftLibraryPanel({
                   <span className="look-tile-title">{fx.label}</span>
                 </button>
               ))}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 5: FILTERS & 35mm LUTs (Real Live-Graded Video Frame Previews + Category Filter + Live 4K Hover!) */}
-      {activeTab === 'filters' && (
-        <div className="library-browser-wrap" onMouseLeave={() => onHoverEffectPreset(null)}>
-          <div className="library-search-bar">
-            <div className="library-search-input-wrap">
-              <Search size={12} color="var(--text-muted)" />
-              <input
-                className="library-search-input"
-                placeholder="Search filters & 35mm LUTs…"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-              {searchQuery && (
-                <button onClick={() => setSearchQuery('')} style={{ color: 'var(--text-muted)', display: 'flex' }}>
-                  <X size={11} />
-                </button>
-              )}
             </div>
           </div>
+        );
+      })()}
 
-          <div className="filter-cat-strip">
-            {(
-              [
-                ['all', 'All'],
-                ['35mm', '35mm Film'],
-                ['color', 'Color'],
-                ['stylized', 'Stylized'],
-              ] as [FilterGroup, string][]
-            ).map(([cat, label]) => (
-              <button
-                key={cat}
-                className={`filter-cat-pill ${filterGroup === cat ? 'active' : ''}`}
-                onClick={() => setFilterGroup(cat)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+      {/* TAB 5: 50 FILTERS & 35mm LUTs (Real Live-Graded Video Frame Previews + Category Chips + Live 4K Hover!) */}
+      {activeTab === 'filters' && (() => {
+        const filteredFilters = FILTERS_CATALOG.filter(
+          (e) => filterGroup === 'all' || e.subGroup === filterGroup
+        ).filter((e) => !q || e.label.toLowerCase().includes(q) || e.subGroup.includes(q));
 
-          <div className="asset-grid-3">
-            {Object.values(EFFECT_PRESETS)
-              .filter((e) => e.category === 'filter')
-              .filter((e) => filterGroup === 'all' || FILTER_GROUPS[e.preset] === filterGroup)
-              .filter((e) => !q || e.label.toLowerCase().includes(q))
-              .map((fx) => (
+        return (
+          <div className="library-browser-wrap" onMouseLeave={() => onHoverEffectPreset(null)}>
+            <div className="library-search-bar">
+              <div className="library-search-input-wrap">
+                <Search size={12} color="var(--text-muted)" />
+                <input
+                  className="library-search-input"
+                  placeholder={`Search ${FILTERS_CATALOG.length} filters & 35mm LUTs…`}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                {searchQuery && (
+                  <button onClick={() => setSearchQuery('')} style={{ color: 'var(--text-muted)', display: 'flex' }}>
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
+              <span style={{ fontSize: 10, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+                {filteredFilters.length}
+              </span>
+            </div>
+
+            <div className="filter-cat-strip">
+              {FILTER_SUBGROUPS.map((g) => (
+                <button
+                  key={g.id}
+                  className={`filter-cat-pill ${filterGroup === g.id ? 'active' : ''}`}
+                  onClick={() => setFilterGroup(g.id)}
+                >
+                  {g.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="asset-grid-3">
+              {filteredFilters.map((fx) => (
                 <button
                   key={fx.preset}
                   className="look-tile"
@@ -792,9 +792,10 @@ export function LeftLibraryPanel({
                   <span className="look-tile-title">{fx.label}</span>
                 </button>
               ))}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* TAB 6: TEMPLATES */}
       {activeTab === 'templates' && (

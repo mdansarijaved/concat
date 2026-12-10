@@ -129,6 +129,7 @@ export function InspectorPanel({
   const [extraOpen, setExtraOpen] = useState(true);
   const [wheelsOpen, setWheelsOpen] = useState(true);
   const [curvesOpen, setCurvesOpen] = useState(true);
+  const [opticalOpen, setOpticalOpen] = useState(true);
   const [cropOpen, setCropOpen] = useState(false);
   const [chromaOpen, setChromaOpen] = useState(false);
   const [hexDraftColor, setHexDraftColor] = useState('ffffff');
@@ -815,6 +816,51 @@ export function InspectorPanel({
                   </div>
                 );
               })}
+
+              <div style={{ height: 1, background: 'var(--border-panel)', margin: '2px 0' }} />
+              <button className="inspector-section-toggle" onClick={() => setOpticalOpen((v) => !v)}>
+                <span>Optical &amp; Stylized FX</span>
+                {opticalOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
+              </button>
+              {opticalOpen && (
+                <>
+                  {(
+                    [
+                      { key: 'glow', label: 'Bloom Glow', min: 0, max: 100, unit: '%' },
+                      { key: 'vhs', label: 'VHS Tape', min: 0, max: 100, unit: '%' },
+                      { key: 'glitch', label: 'Glitch Tear', min: 0, max: 100, unit: '%' },
+                      { key: 'fisheye', label: 'Lens Warp', min: -100, max: 100, unit: '' },
+                      { key: 'pixelate', label: 'Pixelate', min: 0, max: 100, unit: '%' },
+                      { key: 'posterize', label: 'Posterize', min: 0, max: 100, unit: '%' },
+                      { key: 'halftone', label: 'Halftone', min: 0, max: 100, unit: '%' },
+                      { key: 'letterbox', label: 'Scope 2.39:1', min: 0, max: 100, unit: '%' },
+                    ] as const
+                  ).map((s) => {
+                    const val = Number(fx[s.key] ?? 0);
+                    return (
+                      <div className="prop-row" key={s.key}>
+                        <span className="prop-label">{s.label}</span>
+                        <div className="prop-control">
+                          <input
+                            type="range"
+                            className="studio-range"
+                            min={s.min}
+                            max={s.max}
+                            value={val}
+                            title={`Double-click to reset ${s.label} to 0`}
+                            onDoubleClick={() => patchFx({ [s.key]: 0 })}
+                            onChange={(e) => patchFx({ [s.key]: Number(e.target.value) }, false)}
+                          />
+                          <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
+                            {val}
+                            {s.unit}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
             </div>
           );
         })()}

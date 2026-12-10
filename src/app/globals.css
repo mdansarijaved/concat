@@ -784,6 +784,11 @@ button:disabled {
   padding: 6px 9px 4px;
   overflow-x: auto;
   flex-shrink: 0;
+  scrollbar-width: none;
+}
+
+.filter-cat-strip::-webkit-scrollbar {
+  display: none;
 }
 
 .filter-cat-pill {
@@ -794,6 +799,7 @@ button:disabled {
   color: var(--text-muted);
   background: transparent;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: background 0.12s, color 0.12s;
 }
 

@@ -1,48 +1,103 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { EffectPresetId } from '../types/editor';
 import { createEffectFromPreset } from '../data/initialProject';
 import { aggregateEffectsAtTime, applyGradeToPixelBuffer } from '../engine/gradeUtils';
 
-// Global cache keyed by `${sourceUrl}|${presetId}` so graded thumbnails render ONCE and reuse instantaneously
-const gradedThumbCache = new Map<string, string>();
-const baseImageCache = new Map<string, Promise<HTMLImageElement>>();
+const THUMB_W = 144;
+const THUMB_H = 90;
 
-function loadBaseImage(url: string): Promise<HTMLImageElement> {
-  const existing = baseImageCache.get(url);
+// Caches persist across tab switches for instant zero-recompute browsing across 100+ presets
+const gradedThumbCache = new Map<string, string>();
+const basePixelsCache = new Map<string, Promise<Uint8ClampedArray>>();
+
+let sharedCanvas: HTMLCanvasElement | null = null;
+let sharedCtx: CanvasRenderingContext2D | null = null;
+let sharedImgData: ImageData | null = null;
+
+function getSharedRenderer() {
+  if (!sharedCanvas) {
+    sharedCanvas = document.createElement('canvas');
+    sharedCanvas.width = THUMB_W;
+    sharedCanvas.height = THUMB_H;
+    sharedCtx = sharedCanvas.getContext('2d', { willReadFrequently: true });
+    if (sharedCtx) {
+      sharedImgData = sharedCtx.createImageData(THUMB_W, THUMB_H);
+    }
+  }
+  return { canvas: sharedCanvas, ctx: sharedCtx, imgData: sharedImgData };
+}
+
+function loadBasePixels(url: string): Promise<Uint8ClampedArray> {
+  const existing = basePixelsCache.get(url);
   if (existing) return existing;
-  const p = new Promise<HTMLImageElement>((resolve, reject) => {
+
+  const p = new Promise<Uint8ClampedArray>((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = THUMB_W;
+      c.height = THUMB_H;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      if (!ctx) {
+        reject(new Error('No 2d context'));
+        return;
+      }
+      const srcW = img.naturalWidth || THUMB_W;
+      const srcH = img.naturalHeight || THUMB_H;
+      const scale = Math.max(THUMB_W / srcW, THUMB_H / srcH);
+      const dw = srcW * scale;
+      const dh = srcH * scale;
+      ctx.drawImage(img, (THUMB_W - dw) / 2, (THUMB_H - dh) / 2, dw, dh);
+      resolve(ctx.getImageData(0, 0, THUMB_W, THUMB_H).data);
+    };
     img.onerror = reject;
     img.src = url;
   });
-  baseImageCache.set(url, p);
+
+  basePixelsCache.set(url, p);
   return p;
 }
 
+// Frame-sliced micro-queue so 50+ thumbnails never drop a single animation frame
+type RenderJob = () => void;
+const renderQueue: RenderJob[] = [];
+let queueScheduled = false;
+
+function flushRenderQueue() {
+  queueScheduled = false;
+  const start = performance.now();
+  let count = 0;
+  // Render up to 4 thumbnails or 6ms budget per frame
+  while (renderQueue.length > 0 && count < 4 && performance.now() - start < 7) {
+    const job = renderQueue.shift();
+    if (job) job();
+    count++;
+  }
+  if (renderQueue.length > 0) {
+    queueScheduled = true;
+    requestAnimationFrame(flushRenderQueue);
+  }
+}
+
+function enqueueRender(job: RenderJob) {
+  renderQueue.push(job);
+  if (!queueScheduled) {
+    queueScheduled = true;
+    requestAnimationFrame(flushRenderQueue);
+  }
+}
+
 function renderGradedThumbnailDataUrl(
-  img: HTMLImageElement,
+  basePixels: Uint8ClampedArray,
   presetId: EffectPresetId
-): string {
-  const w = 160;
-  const h = 100;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return img.src;
+): string | null {
+  const { canvas, ctx, imgData } = getSharedRenderer();
+  if (!canvas || !ctx || !imgData) return null;
 
-  // Cover-fit crop
-  const srcW = img.naturalWidth || w;
-  const srcH = img.naturalHeight || h;
-  const scale = Math.max(w / srcW, h / srcH);
-  const dw = srcW * scale;
-  const dh = srcH * scale;
-  ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
-
+  imgData.data.set(basePixels);
   const fx = createEffectFromPreset(presetId);
   const grade = aggregateEffectsAtTime(
     [
@@ -61,45 +116,9 @@ function renderGradedThumbnailDataUrl(
     1
   );
 
-  const imgData = ctx.getImageData(0, 0, w, h);
-  applyGradeToPixelBuffer(imgData.data, grade);
-
-  // Subtle VHS scanlines / chromatic tint directly into preview thumbnail
-  if (grade.vhs > 0.05) {
-    const d = imgData.data;
-    for (let y = 0; y < h; y++) {
-      const scan = y % 3 === 0 ? 0.8 : 1;
-      for (let x = 0; x < w; x++) {
-        const idx = (y * w + x) * 4;
-        const shiftIdx = (y * w + Math.min(w - 1, x + 2)) * 4;
-        d[idx] = Math.min(255, Math.round(d[shiftIdx] * scan));
-        d[idx + 1] = Math.round(d[idx + 1] * scan);
-        d[idx + 2] = Math.round(d[idx + 2] * scan);
-      }
-    }
-  }
+  applyGradeToPixelBuffer(imgData.data, grade, THUMB_W, THUMB_H);
   ctx.putImageData(imgData, 0, 0);
-
-  // Soft Glow highlight pass
-  if (grade.glow > 0.05) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'screen';
-    ctx.globalAlpha = 0.25 * grade.glow;
-    ctx.filter = 'blur(4px) brightness(120%)';
-    ctx.drawImage(canvas, 0, 0);
-    ctx.restore();
-  }
-
-  // Vignette pass
-  if (grade.vignette > 0.05) {
-    const grad = ctx.createRadialGradient(w / 2, h / 2, w * 0.22, w / 2, h / 2, w * 0.72);
-    grad.addColorStop(0, 'rgba(0,0,0,0)');
-    grad.addColorStop(1, `rgba(0,0,0,${Math.min(0.82, grade.vignette * 0.85).toFixed(2)})`);
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
-  }
-
-  return canvas.toDataURL('image/jpeg', 0.84);
+  return canvas.toDataURL('image/jpeg', 0.82);
 }
 
 interface LookPreviewThumbProps {
@@ -110,9 +129,39 @@ interface LookPreviewThumbProps {
 
 export function LookPreviewThumb({ presetId, sourceUrl, alt }: LookPreviewThumbProps) {
   const key = `${sourceUrl}|${presetId}`;
+  const imgRef = useRef<HTMLImageElement>(null);
   const [dataUrl, setDataUrl] = useState<string>(() => gradedThumbCache.get(key) || sourceUrl);
+  const [inView, setInView] = useState<boolean>(() => gradedThumbCache.has(key));
+
+  // Viewport-lazy trigger so offscreen thumbnails wait until scrolled near view
+  useEffect(() => {
+    if (gradedThumbCache.has(key)) {
+      setDataUrl(gradedThumbCache.get(key)!);
+      setInView(true);
+      return;
+    }
+
+    const el = imgRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setInView(true);
+      return;
+    }
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setInView(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '160px' }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [key]);
 
   useEffect(() => {
+    if (!inView) return;
     const cached = gradedThumbCache.get(key);
     if (cached) {
       setDataUrl(cached);
@@ -120,12 +169,22 @@ export function LookPreviewThumb({ presetId, sourceUrl, alt }: LookPreviewThumbP
     }
 
     let cancelled = false;
-    loadBaseImage(sourceUrl)
-      .then((img) => {
+    loadBasePixels(sourceUrl)
+      .then((basePixels) => {
         if (cancelled) return;
-        const rendered = renderGradedThumbnailDataUrl(img, presetId);
-        gradedThumbCache.set(key, rendered);
-        setDataUrl(rendered);
+        enqueueRender(() => {
+          if (cancelled) return;
+          const already = gradedThumbCache.get(key);
+          if (already) {
+            setDataUrl(already);
+            return;
+          }
+          const rendered = renderGradedThumbnailDataUrl(basePixels, presetId);
+          if (rendered) {
+            gradedThumbCache.set(key, rendered);
+            setDataUrl(rendered);
+          }
+        });
       })
       .catch(() => {
         if (!cancelled) setDataUrl(sourceUrl);
@@ -134,10 +193,11 @@ export function LookPreviewThumb({ presetId, sourceUrl, alt }: LookPreviewThumbP
     return () => {
       cancelled = true;
     };
-  }, [key, presetId, sourceUrl]);
+  }, [inView, key, presetId, sourceUrl]);
 
   return (
     <img
+      ref={imgRef}
       src={dataUrl}
       alt={alt}
       className="media-thumb-img"
