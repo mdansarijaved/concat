@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Aperture,
   Blend,
@@ -85,6 +85,178 @@ const FILTER_GROUPS: Record<EffectPresetId, Exclude<FilterGroup, 'all'>> = {
   cyberpunk: 'stylized',
 };
 
+function MediaCardTile({
+  item,
+  onDragStart,
+  onAdd,
+}: {
+  item: MediaItem;
+  onDragStart: (e: React.DragEvent) => void;
+  onAdd: () => void;
+}) {
+  const [hoverFrac, setHoverFrac] = useState<number | null>(null);
+  const [videoReady, setVideoReady] = useState(false);
+  const scrubVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const isVideo = item.kind === 'video';
+  const hasFilmstrip = Boolean(item.filmstripFrames && item.filmstripFrames.length > 1);
+  const canLiveVideoScrub = isVideo && !hasFilmstrip && !item.isDemoStillVideo && Boolean(item.url);
+
+  const resTag = useMemo(() => {
+    if (item.kind === 'audio') return null;
+    if (item.kind === 'image') return 'IMG';
+    if ((item.width || 0) >= 3800) return '4K';
+    if ((item.width || 0) >= 1900) return 'HD';
+    return null;
+  }, [item.kind, item.width]);
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isVideo) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const frac = Math.min(0.999, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    setHoverFrac(frac);
+
+    const v = scrubVideoRef.current;
+    if (v && canLiveVideoScrub && v.readyState >= 1 && !v.seeking) {
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : item.duration;
+      const target = Math.min(Math.max(0, frac * dur), Math.max(0.01, dur - 0.05));
+      if (Math.abs(v.currentTime - target) > 0.08) {
+        try {
+          v.currentTime = target;
+        } catch {
+          // ignore transient seek errors
+        }
+      }
+    }
+  };
+
+  const handleMouseLeave = () => {
+    setHoverFrac(null);
+    setVideoReady(false);
+  };
+
+  const displayThumb = useMemo(() => {
+    if (hoverFrac !== null && hasFilmstrip && item.filmstripFrames) {
+      const idx = Math.min(
+        item.filmstripFrames.length - 1,
+        Math.floor(hoverFrac * item.filmstripFrames.length)
+      );
+      return item.filmstripFrames[idx];
+    }
+    return item.thumbnailUrl || item.url;
+  }, [hoverFrac, hasFilmstrip, item.filmstripFrames, item.thumbnailUrl, item.url]);
+
+  const badgeTime =
+    hoverFrac !== null && isVideo
+      ? formatShortDuration(hoverFrac * item.duration)
+      : formatShortDuration(item.duration);
+
+  return (
+    <div
+      className="media-card"
+      draggable
+      onDragStart={onDragStart}
+      onDoubleClick={onAdd}
+      title={`${item.name} — Hover to skim frames, drag to timeline or double-click to add`}
+    >
+      <div
+        className="media-thumb-wrap"
+        onMouseMove={handleMouseMove}
+        onMouseLeave={handleMouseLeave}
+      >
+        {item.kind === 'audio' ? (
+          <div
+            style={{
+              width: '100%',
+              height: '100%',
+              background: '#111a16',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '6px 5px',
+              gap: 4,
+            }}
+          >
+            <Volume2 size={13} color="#4ad4a0" />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 1.5, width: '100%', height: 18 }}>
+              {(item.waveform || []).slice(0, 22).map((amp, i) => (
+                <span
+                  key={i}
+                  style={{
+                    flex: 1,
+                    height: `${Math.max(18, Math.round(amp * 100))}%`,
+                    background: '#2aa476',
+                    borderRadius: 1,
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <>
+            <img
+              className="media-thumb-img"
+              src={displayThumb}
+              alt={item.name}
+              draggable={false}
+            />
+            {hoverFrac !== null && canLiveVideoScrub && (
+              <video
+                ref={scrubVideoRef}
+                src={item.url}
+                muted
+                playsInline
+                preload="metadata"
+                onLoadedData={() => setVideoReady(true)}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  opacity: videoReady ? 1 : 0,
+                  pointerEvents: 'none',
+                }}
+              />
+            )}
+          </>
+        )}
+
+        {resTag && <span className="media-res-badge">{resTag}</span>}
+
+        {hoverFrac !== null && isVideo && (
+          <>
+            <div
+              className="media-skimmer-line"
+              style={{ left: `${(hoverFrac * 100).toFixed(2)}%` }}
+            />
+            <div className="media-skimmer-track">
+              <div
+                className="media-skimmer-fill"
+                style={{ width: `${(hoverFrac * 100).toFixed(2)}%` }}
+              />
+            </div>
+          </>
+        )}
+
+        <span className="media-duration-badge">{badgeTime}</span>
+        <button
+          className="media-add-hover"
+          title="Add to Timeline at Playhead"
+          onClick={(e) => {
+            e.stopPropagation();
+            onAdd();
+          }}
+        >
+          <Plus size={12} strokeWidth={2.5} />
+        </button>
+      </div>
+      <div className="media-filename">{item.name}</div>
+    </div>
+  );
+}
+
 export function LeftLibraryPanel({
   mediaLibrary,
   activePreviewThumbUrl,
@@ -135,6 +307,11 @@ export function LeftLibraryPanel({
       list = mediaLibrary.filter((m) => m.subCategory === subCategory);
     }
 
+    const mq = searchQuery.trim().toLowerCase();
+    if (mq && activeTab === 'media') {
+      list = list.filter((m) => m.name.toLowerCase().includes(mq));
+    }
+
     const sorted = [...list];
     if (sortMode === 'name') {
       sorted.sort((a, b) => a.name.localeCompare(b.name));
@@ -144,7 +321,7 @@ export function LeftLibraryPanel({
       sorted.sort((a, b) => a.createdAt - b.createdAt);
     }
     return sorted;
-  }, [mediaLibrary, subCategory, sortMode]);
+  }, [mediaLibrary, subCategory, sortMode, searchQuery, activeTab]);
 
   const setDragPayload = (e: React.DragEvent, payload: DragPayload) => {
     e.dataTransfer.setData('application/x-concat-item', JSON.stringify(payload));
@@ -292,6 +469,24 @@ export function LeftLibraryPanel({
                 <span>Import</span>
               </button>
 
+              <div className="media-search-compact">
+                <Search size={11} color="var(--text-muted)" />
+                <input
+                  className="library-search-input"
+                  placeholder="Filter bin…"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                {searchQuery && (
+                  <button
+                    onClick={() => setSearchQuery('')}
+                    style={{ color: 'var(--text-muted)', display: 'flex' }}
+                  >
+                    <X size={10} />
+                  </button>
+                )}
+              </div>
+
               <div style={{ position: 'relative' }}>
                 <button
                   className="sort-pill-btn"
@@ -357,68 +552,12 @@ export function LeftLibraryPanel({
             ) : (
               <div className="media-grid">
                 {filteredMedia.map((item) => (
-                  <div
+                  <MediaCardTile
                     key={item.id}
-                    className="media-card"
-                    draggable
+                    item={item}
                     onDragStart={(e) => setDragPayload(e, { source: 'media', id: item.id })}
-                    onDoubleClick={() => onAddMediaToTimeline(item)}
-                    title={`${item.name} — Drag to timeline or double-click to add`}
-                  >
-                    <div className="media-thumb-wrap">
-                      {item.kind === 'audio' ? (
-                        <div
-                          style={{
-                            width: '100%',
-                            height: '100%',
-                            background: '#111a16',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            padding: '6px 5px',
-                            gap: 4,
-                          }}
-                        >
-                          <Volume2 size={13} color="#4ad4a0" />
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 1.5, width: '100%', height: 18 }}>
-                            {(item.waveform || []).slice(0, 22).map((amp, i) => (
-                              <span
-                                key={i}
-                                style={{
-                                  flex: 1,
-                                  height: `${Math.max(18, Math.round(amp * 100))}%`,
-                                  background: '#2aa476',
-                                  borderRadius: 1,
-                                }}
-                              />
-                            ))}
-                          </div>
-                        </div>
-                      ) : (
-                        <img
-                          className="media-thumb-img"
-                          src={item.thumbnailUrl || item.url}
-                          alt={item.name}
-                          draggable={false}
-                        />
-                      )}
-                      <span className="media-duration-badge">
-                        {formatShortDuration(item.duration)}
-                      </span>
-                      <button
-                        className="media-add-hover"
-                        title="Add to Timeline at Playhead"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onAddMediaToTimeline(item);
-                        }}
-                      >
-                        <Plus size={12} strokeWidth={2.5} />
-                      </button>
-                    </div>
-                    <div className="media-filename">{item.name}</div>
-                  </div>
+                    onAdd={() => onAddMediaToTimeline(item)}
+                  />
                 ))}
               </div>
             )}

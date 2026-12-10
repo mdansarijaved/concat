@@ -661,6 +661,67 @@ button:disabled {
   background: #ffffff;
 }
 
+.media-res-badge {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(10, 10, 10, 0.8);
+  color: #d4d4d4;
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.25;
+  pointer-events: none;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.media-skimmer-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.media-skimmer-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.16);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.media-skimmer-fill {
+  height: 100%;
+  background: #38bdf8;
+}
+
+.media-search-compact {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: #171717;
+  border: 1px solid #262626;
+  transition: border-color 0.14s;
+}
+
+.media-search-compact:focus-within {
+  border-color: #484848;
+}
+
 .media-filename {
   font-size: 10px;
   color: var(--text-secondary);
