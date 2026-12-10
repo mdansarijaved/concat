@@ -254,7 +254,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   if (splitX > 0.01 && uv.x < splitX) {
     var raw = textureSampleLevel(sceneTex, sceneSampler, uv, 0.0).rgb;
     if (abs(uv.x - splitX) < texel.x * 1.6) {
-      raw = vec3<f32>(0.72, 0.66, 1.0);
+      raw = vec3<f32>(0.95, 0.95, 0.95);
     }
     return vec4<f32>(raw, 1.0);
   }
@@ -394,7 +394,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     let onCrossH = abs(py - h * 0.5) < 1.0 && abs(px - w * 0.5) < 16.0;
     let onCross = onCrossV || onCrossH;
     if (onOuter) {
-      rgb = mix(rgb, vec3<f32>(0.545, 0.486, 0.965), 0.55);
+      rgb = mix(rgb, vec3<f32>(0.22, 0.74, 0.97), 0.55);
     } else if (onInner || onCross) {
       rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), 0.35);
     }

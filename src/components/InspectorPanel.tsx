@@ -12,7 +12,6 @@ import {
   FlipVertical2,
   ListFilter,
   RotateCcw,
-  Sparkles,
 } from 'lucide-react';
 import {
   AnimatableProp,
@@ -621,7 +620,7 @@ export function InspectorPanel({
 
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 2 }}>
                       <button type="button" className="anim-preset-chip" onClick={() => applyMotionPreset(selectedClip, 'pop-in')}>
-                        <Sparkles size={10} /> Spring Pop
+                        <Diamond size={9} /> Spring Pop
                       </button>
                       <button type="button" className="anim-preset-chip" onClick={() => applyMotionPreset(selectedClip, 'fade-io')}>
                         Fade In/Out
@@ -959,7 +958,7 @@ export function InspectorPanel({
               {/* 1-Click Keyframe Motion Presets */}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 2 }}>
                 <button type="button" className="anim-preset-chip" onClick={() => applyMotionPreset(selectedClip, 'ken-burns')}>
-                  <Sparkles size={10} /> Ken Burns In
+                  <Diamond size={9} /> Ken Burns In
                 </button>
                 <button type="button" className="anim-preset-chip" onClick={() => applyMotionPreset(selectedClip, 'zoom-out')}>
                   Zoom Out

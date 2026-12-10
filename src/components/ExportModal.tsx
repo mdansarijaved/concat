@@ -254,7 +254,7 @@ export function ExportModal({
             id="export-modal-title"
             style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}
           >
-            <Film size={15} color="#b8a8ff" />
+            <Film size={15} color="#f0f0f0" />
             <span>Export 4K60 Master</span>
           </div>
           <button className="icon-btn" onClick={handleClose}>
@@ -270,7 +270,7 @@ export function ExportModal({
               height: status === 'rendering' || status === 'done' ? 140 : 0,
               overflow: 'hidden',
               borderRadius: 8,
-              background: '#0b0b0f',
+              background: '#0a0a0a',
               border: status === 'rendering' || status === 'done' ? '1px solid var(--border-subtle)' : 'none',
               transition: 'height 0.2s ease',
             }}
@@ -372,7 +372,7 @@ export function ExportModal({
 
           <div
             style={{
-              background: '#131318',
+              background: '#111111',
               border: '1px solid var(--border-panel)',
               borderRadius: 8,
               padding: '9px 12px',
@@ -385,7 +385,7 @@ export function ExportModal({
             }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <Cpu size={12} color="#a89bff" />
+              <Cpu size={12} color="#38bdf8" />
               {dims.w} × {dims.h} · {fps} fps
             </span>
             <span>Duration: {formatTimecode(exportDuration, sequence.fps)}</span>
@@ -394,18 +394,18 @@ export function ExportModal({
           {status === 'rendering' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#b8a8ff' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#e5e5e5' }}>
                   <Loader2 size={13} className="animate-spin" />
                   {renderMeta.backend} · Frame {renderMeta.frame}/{renderMeta.totalFrames}
                 </span>
                 <span style={{ fontVariantNumeric: 'tabular-nums' }}>{progress}%</span>
               </div>
-              <div style={{ height: 6, borderRadius: 999, background: '#262632', overflow: 'hidden' }}>
+              <div style={{ height: 6, borderRadius: 999, background: '#262626', overflow: 'hidden' }}>
                 <div
                   style={{
                     width: `${progress}%`,
                     height: '100%',
-                    background: 'linear-gradient(90deg, #8b7cf6, #c4b5fd)',
+                    background: 'linear-gradient(90deg, #0ea5e9, #38bdf8)',
                     transition: 'width 0.1s linear',
                   }}
                 />
@@ -465,7 +465,7 @@ export function ExportModal({
             gap: 8,
             padding: '12px 16px',
             borderTop: '1px solid var(--border-panel)',
-            background: '#15151b',
+            background: '#121212',
           }}
         >
           <button

@@ -140,7 +140,7 @@ void main() {
   if (splitX > 0.01 && uv.x < splitX) {
     vec3 raw = texture(u_scene, uv).rgb;
     if (abs(uv.x - splitX) < texel.x * 1.6) {
-      raw = vec3(0.72, 0.66, 1.0);
+      raw = vec3(0.95, 0.95, 0.95);
     }
     fragColor = vec4(raw, 1.0);
     return;
@@ -292,7 +292,7 @@ void main() {
     bool onCross =
       (abs(gl_FragCoord.x - w * 0.5) < 1.0 && abs(gl_FragCoord.y - h * 0.5) < 16.0) ||
       (abs(gl_FragCoord.y - h * 0.5) < 1.0 && abs(gl_FragCoord.x - w * 0.5) < 16.0);
-    if (onOuter) rgb = mix(rgb, vec3(0.545, 0.486, 0.965), 0.55);
+    if (onOuter) rgb = mix(rgb, vec3(0.22, 0.74, 0.97), 0.55);
     else if (onInner || onCross) rgb = mix(rgb, vec3(1.0), 0.35);
   }
 

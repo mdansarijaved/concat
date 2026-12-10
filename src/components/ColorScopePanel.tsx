@@ -39,7 +39,7 @@ export function LiveHistogramScope({
     const h = canvas.height;
 
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = '#111116';
+    ctx.fillStyle = '#0d0d0d';
     ctx.fillRect(0, 0, w, h);
 
     if (!frame) return;
@@ -303,7 +303,7 @@ export function ColorWheelControl({ label, value, onChange }: ColorWheelProps) {
 type CurveChannel = keyof ToneCurves;
 
 const CHANNEL_COLOR: Record<CurveChannel, string> = {
-  master: '#e5e5ef',
+  master: '#e8e8e8',
   red: '#fb7185',
   green: '#4ade80',
   blue: '#60a5fa',
@@ -459,7 +459,7 @@ export function ToneCurveEditor({ curves, onChange }: ToneCurveEditorProps) {
             cx={pt.x * 200}
             cy={(1 - pt.y) * 116}
             r={4.2}
-            fill="#15151c"
+            fill="#141414"
             stroke={CHANNEL_COLOR[channel]}
             strokeWidth="1.8"
             style={{ cursor: 'grab' }}

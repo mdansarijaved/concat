@@ -20,7 +20,7 @@ import {
   Plus,
   Redo2,
   Scissors,
-  Sparkles,
+  SlidersHorizontal,
   SplitSquareHorizontal,
   Square,
   Subtitles,
@@ -524,7 +524,7 @@ export function TimelinePanel({
       case 'text':
         return <Layers size={12} />;
       case 'effect':
-        return <Sparkles size={12} />;
+        return <SlidersHorizontal size={12} />;
       case 'video':
         return <Film size={12} />;
       case 'audio':
@@ -603,7 +603,7 @@ export function TimelinePanel({
                     }}
                   >
                     <span style={{ textTransform: 'capitalize' }}>{d} Tracks</span>
-                    {density === d && <span style={{ color: '#a89bff', fontSize: 10 }}>●</span>}
+                    {density === d && <span style={{ color: '#38bdf8', fontSize: 10 }}>●</span>}
                   </button>
                 ))}
               </div>
@@ -846,7 +846,7 @@ export function TimelinePanel({
                   style={{ height: rowH }}
                   title={track.name}
                 >
-                  <span style={{ display: 'inline-flex', color: '#787889', marginRight: 2 }}>
+                  <span style={{ display: 'inline-flex', color: '#7a7a7a', marginRight: 2 }}>
                     {renderTrackTypeIcon(track.type)}
                   </span>
                   <button
@@ -1016,7 +1016,7 @@ export function TimelinePanel({
                         {clip.type === 'effect' && (
                           <>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }}>
-                              <Sparkles size={11.5} style={{ flexShrink: 0 }} />
+                              <SlidersHorizontal size={11} style={{ flexShrink: 0, opacity: 0.9 }} />
                               <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                 {clip.name}
                               </span>

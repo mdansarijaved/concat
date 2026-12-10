@@ -201,7 +201,7 @@ export function renderCompositeFrame(
 
     // Divider line
     ctx.save();
-    ctx.fillStyle = '#b8a8ff';
+    ctx.fillStyle = '#f2f2f2';
     ctx.fillRect(splitX - 1, 0, 2, height);
     ctx.restore();
     return;
@@ -211,7 +211,7 @@ export function renderCompositeFrame(
   ctx.clearRect(0, 0, width, height);
 
   // Studio matte background
-  ctx.fillStyle = '#09090c';
+  ctx.fillStyle = '#0a0a0a';
   ctx.fillRect(0, 0, width, height);
 
   const visibleTrackIds = new Set(sequence.tracks.filter((t) => !t.hidden).map((t) => t.id));
@@ -567,7 +567,7 @@ export function renderCompositeFrame(
   // Optional Safe Area Guides
   if (options?.safeGuides) {
     ctx.save();
-    ctx.strokeStyle = 'rgba(139, 124, 246, 0.35)';
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
     ctx.lineWidth = Math.max(1, width / 960);
     ctx.setLineDash([6, 6]);
     ctx.strokeRect(width * 0.05, height * 0.05, width * 0.9, height * 0.9);

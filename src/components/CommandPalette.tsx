@@ -73,7 +73,7 @@ export function CommandPalette({ actions, onClose }: CommandPaletteProps) {
             borderBottom: '1px solid var(--border-panel)',
           }}
         >
-          <Search size={15} color="#8b7cf6" />
+          <Search size={15} color="#a0a0a0" />
           <input
             autoFocus
             value={query}
@@ -94,7 +94,7 @@ export function CommandPalette({ actions, onClose }: CommandPaletteProps) {
               color: 'var(--text-muted)',
               padding: '2px 6px',
               borderRadius: 4,
-              background: '#24242f',
+              background: '#222222',
               display: 'inline-flex',
               alignItems: 'center',
               gap: 3,
@@ -116,7 +116,7 @@ export function CommandPalette({ actions, onClose }: CommandPaletteProps) {
                 className="dropdown-item"
                 style={{
                   padding: '8px 10px',
-                  background: idx === activeIdx ? 'rgba(139, 124, 246, 0.22)' : undefined,
+                  background: idx === activeIdx ? 'rgba(255, 255, 255, 0.08)' : undefined,
                 }}
                 onMouseEnter={() => setActiveIdx(idx)}
                 onClick={() => {
@@ -128,8 +128,8 @@ export function CommandPalette({ actions, onClose }: CommandPaletteProps) {
                   <span
                     style={{
                       fontSize: 10,
-                      color: '#a89bff',
-                      background: 'rgba(139, 124, 246, 0.14)',
+                      color: '#38bdf8',
+                      background: 'rgba(14, 165, 233, 0.14)',
                       padding: '1px 6px',
                       borderRadius: 4,
                       minWidth: 62,

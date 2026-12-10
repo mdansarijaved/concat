@@ -74,7 +74,7 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}>
-            <Keyboard size={15} color="#b8a8ff" />
+            <Keyboard size={15} color="#e5e5e5" />
             <span>Studio Keyboard Shortcuts</span>
           </div>
           <button className="icon-btn" onClick={onClose}>
@@ -85,7 +85,7 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
         <div style={{ padding: 16, overflowY: 'auto', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
           {SHORTCUT_GROUPS.map((group) => (
             <div key={group.title} style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: '#b8a8ff', letterSpacing: '0.02em' }}>
+              <div style={{ fontSize: 10.5, fontWeight: 600, color: '#a0a0a0', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                 {group.title}
               </div>
               {group.items.map(([label, key]) => (
