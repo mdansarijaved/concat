@@ -17,12 +17,13 @@ import {
   StepForward,
 } from 'lucide-react';
 import {
+  EffectPresetId,
   EngineStats,
   MediaItem,
-  RenderBackend,
   Sequence,
   TimelineClip,
 } from '../types/editor';
+import { createEffectFromPreset, EFFECT_PRESETS } from '../data/initialProject';
 import { evaluateClipTransform } from '../engine/keyframes';
 import { playbackClock } from '../engine/playbackClock';
 import { HybridCompositor } from '../engine/webgpuCompositor';
@@ -40,6 +41,7 @@ interface PreviewPanelProps {
   loopRange: boolean;
   selectedClip: TimelineClip | null;
   safeGuides: boolean;
+  hoverEffectPreset: EffectPresetId | null;
   onTogglePlay: () => void;
   onToggleLoop: () => void;
   onSeek: (time: number) => void;
@@ -66,6 +68,7 @@ export function PreviewPanel({
   loopRange,
   selectedClip,
   safeGuides,
+  hoverEffectPreset,
   onTogglePlay,
   onToggleLoop,
   onSeek,
@@ -113,8 +116,31 @@ export function PreviewPanel({
     droppedFrames: 0,
   });
 
+  const effectiveSequence = useMemo<Sequence>(() => {
+    if (!hoverEffectPreset) return sequence;
+    const fxTrack = sequence.tracks.find((t) => t.type === 'effect') || sequence.tracks[0];
+    const nonEffectClips = sequence.clips.filter((c) => c.type !== 'effect');
+    return {
+      ...sequence,
+      clips: [
+        ...nonEffectClips,
+        {
+          id: '__hover_preview_fx__',
+          trackId: fxTrack.id,
+          type: 'effect',
+          name: EFFECT_PRESETS[hoverEffectPreset].label,
+          startTime: 0,
+          duration: 3600,
+          trimStart: 0,
+          sourceDuration: 3600,
+          effect: createEffectFromPreset(hoverEffectPreset),
+        },
+      ],
+    };
+  }, [sequence, hoverEffectPreset]);
+
   // Latest state refs so 60fps clock callback never goes stale
-  const seqRef = useRef(sequence);
+  const seqRef = useRef(effectiveSequence);
   const mediaMapRef = useRef(mediaMap);
   const safeGuidesRef = useRef(safeGuides);
   const splitCompareRef = useRef(splitCompare);
@@ -122,7 +148,7 @@ export function PreviewPanel({
   const qualityRef = useRef(quality);
   const selectedClipRef = useRef(selectedClip);
   const isEditingTimeRef = useRef(isEditingTime);
-  seqRef.current = sequence;
+  seqRef.current = effectiveSequence;
   mediaMapRef.current = mediaMap;
   safeGuidesRef.current = safeGuides;
   splitCompareRef.current = splitCompare;
@@ -302,12 +328,13 @@ export function PreviewPanel({
     };
   }, [getRenderResolution, renderNow]);
 
-  // Re-render frame whenever sequence data, selection, quality, display size, or loaded media changes
+  // Re-render frame whenever sequence data, hover LUT preview, selection, quality, or loaded media changes
   useEffect(() => {
     renderNow(playbackClock.time, playbackClock.isPlaying);
     const { w, h } = getRenderResolution(quality, displayBox, sequence);
     setEngineStats((prev) => ({ ...prev, gpuWidth: w, gpuHeight: h }));
   }, [
+    effectiveSequence,
     sequence,
     mediaMap,
     displayBox,
@@ -587,7 +614,7 @@ export function PreviewPanel({
             {openMenu === 'gpu' && (
               <div className="dropdown-menu" style={{ minWidth: 292, padding: 10, gap: 7 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 11.5 }}>
-                  <Cpu size={13} color="#a89bff" />
+                  <Cpu size={13} color="#38bdf8" />
                   <span>4K 60fps Hardware Render Engine</span>
                 </div>
                 <div className="gpu-stat-row">
@@ -596,10 +623,10 @@ export function PreviewPanel({
                     style={{
                       color:
                         engineStats.backend === 'webgpu'
-                          ? '#86efac'
+                          ? '#4ade80'
                           : engineStats.backend === 'webgl2'
-                          ? '#7dd3fc'
-                          : '#fcd34d',
+                          ? '#38bdf8'
+                          : '#fbbf24',
                     }}
                   >
                     {engineStats.backend === 'webgpu'
@@ -640,7 +667,7 @@ export function PreviewPanel({
                   }}
                 >
                   <span>Hardware GPU Shaders</span>
-                  <span style={{ color: preferWebGPU ? '#a89bff' : 'var(--text-muted)', fontSize: 10 }}>
+                  <span style={{ color: preferWebGPU ? '#38bdf8' : 'var(--text-muted)', fontSize: 10 }}>
                     {preferWebGPU ? 'ON' : 'OFF'}
                   </span>
                 </button>
@@ -689,11 +716,6 @@ export function PreviewPanel({
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           <button
             className={`gpu-pill-btn ${splitCompare ? 'ab-active' : ''}`}
-            style={{
-              borderColor: splitCompare ? 'var(--accent-violet)' : undefined,
-              color: splitCompare ? '#d8d0ff' : undefined,
-              background: splitCompare ? 'rgba(139, 124, 246, 0.22)' : undefined,
-            }}
             title="Split-Screen Compare (Left: Original · Right: Graded)"
             onClick={() => setSplitCompare((v) => !v)}
           >
@@ -720,7 +742,7 @@ export function PreviewPanel({
                   }}
                 >
                   <span>Title Safe Guides</span>
-                  <span style={{ color: safeGuides ? '#a89bff' : 'var(--text-muted)', fontSize: 10 }}>
+                  <span style={{ color: safeGuides ? '#38bdf8' : 'var(--text-muted)', fontSize: 10 }}>
                     {safeGuides ? 'ON' : 'OFF'}
                   </span>
                 </button>
@@ -732,7 +754,7 @@ export function PreviewPanel({
                   }}
                 >
                   <span>Before / After Split (A|B)</span>
-                  <span style={{ color: splitCompare ? '#a89bff' : 'var(--text-muted)', fontSize: 10 }}>
+                  <span style={{ color: splitCompare ? '#38bdf8' : 'var(--text-muted)', fontSize: 10 }}>
                     {splitCompare ? 'ON' : 'OFF'}
                   </span>
                 </button>
@@ -744,7 +766,7 @@ export function PreviewPanel({
                   }}
                 >
                   <span>Force 4K Native Buffer</span>
-                  {quality === '4K Native' && <span style={{ color: '#a89bff', fontSize: 10 }}>●</span>}
+                  {quality === '4K Native' && <span style={{ color: '#38bdf8', fontSize: 10 }}>●</span>}
                 </button>
               </div>
             )}
@@ -767,6 +789,29 @@ export function PreviewPanel({
           {snapGuide.v && <div className="snap-guide-v" />}
           {snapGuide.h && <div className="snap-guide-h" />}
 
+          {/* Live Hover LUT Preview Indicator */}
+          {hoverEffectPreset && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 8,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                padding: '2px 8px',
+                borderRadius: 4,
+                background: 'rgba(10, 10, 10, 0.82)',
+                border: '1px solid #363636',
+                color: '#f0f0f0',
+                fontSize: 10,
+                fontWeight: 500,
+                pointerEvents: 'none',
+                zIndex: 25,
+              }}
+            >
+              Previewing: {EFFECT_PRESETS[hoverEffectPreset].label}
+            </div>
+          )}
+
           {/* Interactive Draggable A|B Split Wipe Handle */}
           {splitCompare && (
             <>
@@ -777,8 +822,8 @@ export function PreviewPanel({
                   left: 8,
                   padding: '2px 6px',
                   borderRadius: 4,
-                  background: 'rgba(12, 12, 16, 0.72)',
-                  color: '#d4d4dd',
+                  background: 'rgba(10, 10, 10, 0.78)',
+                  color: '#d4d4d4',
                   fontSize: 9.5,
                   fontWeight: 600,
                   letterSpacing: '0.04em',
@@ -794,8 +839,8 @@ export function PreviewPanel({
                   right: 8,
                   padding: '2px 6px',
                   borderRadius: 4,
-                  background: 'rgba(139, 124, 246, 0.8)',
-                  color: '#110f1d',
+                  background: 'rgba(242, 242, 242, 0.9)',
+                  color: '#0a0a0a',
                   fontSize: 9.5,
                   fontWeight: 700,
                   letterSpacing: '0.04em',
@@ -843,14 +888,14 @@ export function PreviewPanel({
                     width: 20,
                     height: 20,
                     borderRadius: '50%',
-                    background: '#b8a8ff',
-                    color: '#131022',
+                    background: '#f2f2f2',
+                    color: '#0a0a0a',
                     fontSize: 9,
                     fontWeight: 800,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    boxShadow: '0 2px 10px rgba(0,0,0,0.65)',
+                    boxShadow: '0 2px 10px rgba(0,0,0,0.75)',
                   }}
                 >
                   ⇄
@@ -1024,7 +1069,7 @@ export function PreviewPanel({
               width: 24,
               height: 24,
               marginLeft: 2,
-              color: loopRange ? '#a89bff' : undefined,
+              color: loopRange ? '#38bdf8' : undefined,
             }}
             title="Loop Playback / Work Area"
             onClick={onToggleLoop}
@@ -1101,7 +1146,7 @@ export function PreviewPanel({
                     }}
                   >
                     <span>{q}</span>
-                    {quality === q && <span style={{ color: '#a89bff', fontSize: 10 }}>●</span>}
+                    {quality === q && <span style={{ color: '#38bdf8', fontSize: 10 }}>●</span>}
                   </button>
                 ))}
               </div>

@@ -2,6 +2,8 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  Aperture,
+  Blend,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -10,13 +12,13 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Search,
   Sliders,
-  Sparkles,
   Subtitles,
   Type,
   Upload,
   Volume2,
-  Blend,
+  X,
 } from 'lucide-react';
 import {
   DragPayload,
@@ -32,9 +34,11 @@ import {
   TRANSITION_PRESETS,
 } from '../data/initialProject';
 import { formatShortDuration } from '../utils/timecode';
+import { LookPreviewThumb } from './LookPreviewThumb';
 
 interface LeftLibraryPanelProps {
   mediaLibrary: MediaItem[];
+  activePreviewThumbUrl: string;
   collapsed: boolean;
   width: number;
   onToggleCollapse: () => void;
@@ -44,6 +48,7 @@ interface LeftLibraryPanelProps {
   onAddTextPreset: (presetId: string) => void;
   onAutoCaptions: () => void;
   onAddEffectPreset: (presetId: EffectPresetId) => void;
+  onHoverEffectPreset: (presetId: EffectPresetId | null) => void;
   onApplyTransition: (type: TransitionType, duration: number) => void;
   onLoadTemplate: (templateId: 'creator' | 'montage' | 'vertical' | 'minimal') => void;
 }
@@ -52,15 +57,37 @@ const TOP_TABS: { id: LeftTabId; label: string; icon: React.ReactNode }[] = [
   { id: 'media', label: 'Media', icon: <Film size={14} /> },
   { id: 'text', label: 'Text', icon: <Type size={14} /> },
   { id: 'transitions', label: 'Transitions', icon: <Blend size={14} /> },
-  { id: 'effects', label: 'Effects', icon: <Sparkles size={14} /> },
+  { id: 'effects', label: 'Effects', icon: <Aperture size={14} /> },
   { id: 'filters', label: 'Filters', icon: <Sliders size={14} /> },
   { id: 'templates', label: 'Templates', icon: <LayoutTemplate size={14} /> },
 ];
 
 type SortMode = 'recent' | 'name' | 'duration';
+type FilterGroup = 'all' | '35mm' | 'color' | 'stylized';
+
+const FILTER_GROUPS: Record<EffectPresetId, Exclude<FilterGroup, 'all'>> = {
+  vivid: 'color',
+  cinematic: 'color',
+  vhs: 'stylized',
+  glow: 'stylized',
+  vignette: 'stylized',
+  noir: 'stylized',
+  warm: 'color',
+  cool: 'color',
+  vintage: '35mm',
+  'high-contrast': 'color',
+  pastel: 'color',
+  'golden-hour': 'color',
+  'kodak-2383': '35mm',
+  'fuji-eterna': '35mm',
+  'teal-orange': '35mm',
+  'bleach-bypass': '35mm',
+  cyberpunk: 'stylized',
+};
 
 export function LeftLibraryPanel({
   mediaLibrary,
+  activePreviewThumbUrl,
   collapsed,
   width,
   onToggleCollapse,
@@ -70,6 +97,7 @@ export function LeftLibraryPanel({
   onAddTextPreset,
   onAutoCaptions,
   onAddEffectPreset,
+  onHoverEffectPreset,
   onApplyTransition,
   onLoadTemplate,
 }: LeftLibraryPanelProps) {
@@ -80,6 +108,8 @@ export function LeftLibraryPanel({
   const [sortMode, setSortMode] = useState<SortMode>('recent');
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterGroup, setFilterGroup] = useState<FilterGroup>('all');
 
   const counts = useMemo(() => {
     const standard = mediaLibrary.filter(
@@ -129,6 +159,9 @@ export function LeftLibraryPanel({
     }
   };
 
+  const thumbBase = activePreviewThumbUrl || '/media/clip-creator.jpg';
+  const q = searchQuery.trim().toLowerCase();
+
   if (collapsed) {
     return (
       <aside className="studio-panel left-panel collapsed">
@@ -164,7 +197,11 @@ export function LeftLibraryPanel({
             <button
               key={tab.id}
               className={`left-tab-btn ${activeTab === tab.id ? 'active' : ''}`}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => {
+                setActiveTab(tab.id);
+                setSearchQuery('');
+                onHoverEffectPreset(null);
+              }}
             >
               {tab.icon}
               <span>{tab.label}</span>
@@ -186,10 +223,7 @@ export function LeftLibraryPanel({
         <div className="media-body">
           <nav className="media-sidebar" aria-label="Media categories">
             <div>
-              <button
-                className="sidebar-group-btn"
-                onClick={() => setMediaGroupOpen((v) => !v)}
-              >
+              <button className="sidebar-group-btn" onClick={() => setMediaGroupOpen((v) => !v)}>
                 {mediaGroupOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
                 <span>Media</span>
               </button>
@@ -217,10 +251,7 @@ export function LeftLibraryPanel({
             </div>
 
             <div>
-              <button
-                className="sidebar-group-btn"
-                onClick={() => setGeneratedGroupOpen((v) => !v)}
-              >
+              <button className="sidebar-group-btn" onClick={() => setGeneratedGroupOpen((v) => !v)}>
                 {generatedGroupOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
                 <span>Generated</span>
               </button>
@@ -289,7 +320,7 @@ export function LeftLibraryPanel({
                       >
                         <span>{label}</span>
                         {sortMode === mode && (
-                          <span style={{ color: '#a89bff', fontSize: 10 }}>●</span>
+                          <span style={{ color: '#38bdf8', fontSize: 10 }}>●</span>
                         )}
                       </button>
                     ))}
@@ -311,13 +342,13 @@ export function LeftLibraryPanel({
                   textAlign: 'center',
                   padding: 16,
                   border: '1px dashed var(--border-subtle)',
-                  borderRadius: 8,
+                  borderRadius: 6,
                 }}
               >
                 <Upload size={18} />
                 <div style={{ fontSize: 11.5 }}>Drop video, image, or audio files here</div>
                 <button
-                  style={{ color: 'var(--accent-violet-bright)', fontSize: 11, fontWeight: 500 }}
+                  style={{ color: 'var(--accent-bright)', fontSize: 11, fontWeight: 500 }}
                   onClick={onTriggerFilePicker}
                 >
                   Browse local files
@@ -340,7 +371,7 @@ export function LeftLibraryPanel({
                           style={{
                             width: '100%',
                             height: '100%',
-                            background: 'linear-gradient(145deg, #13281d 0%, #101614 100%)',
+                            background: '#111a16',
                             display: 'flex',
                             flexDirection: 'column',
                             alignItems: 'center',
@@ -349,7 +380,7 @@ export function LeftLibraryPanel({
                             gap: 4,
                           }}
                         >
-                          <Volume2 size={14} color="#58d68d" />
+                          <Volume2 size={13} color="#4ad4a0" />
                           <div style={{ display: 'flex', alignItems: 'center', gap: 1.5, width: '100%', height: 18 }}>
                             {(item.waveform || []).slice(0, 22).map((amp, i) => (
                               <span
@@ -357,7 +388,7 @@ export function LeftLibraryPanel({
                                 style={{
                                   flex: 1,
                                   height: `${Math.max(18, Math.round(amp * 100))}%`,
-                                  background: '#45b66e',
+                                  background: '#2aa476',
                                   borderRadius: 1,
                                 }}
                               />
@@ -395,166 +426,240 @@ export function LeftLibraryPanel({
         </div>
       )}
 
-      {/* TAB 2: TEXT PRESETS + AUTO CAPTIONS */}
+      {/* TAB 2: TEXT PRESETS (Clean Neutral Studio Specimen Cards) */}
       {activeTab === 'text' && (
-        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflowY: 'auto' }}>
-          <div style={{ padding: '10px 10px 0 10px' }}>
-            <button
-              className="auto-caption-banner"
-              onClick={onAutoCaptions}
-            >
-              <Subtitles size={14} color="#c4b5fd" />
+        <div className="library-browser-wrap">
+          <div style={{ padding: '8px 9px 4px' }}>
+            <button className="studio-action-row" onClick={onAutoCaptions}>
+              <Subtitles size={14} color="#a0a0a0" />
               <div style={{ textAlign: 'left', flex: 1 }}>
-                <div style={{ fontSize: 11.5, fontWeight: 600, color: '#ffffff' }}>
-                  Auto-Generate Captions
-                </div>
-                <div style={{ fontSize: 10, color: 'var(--text-secondary)' }}>
-                  Sync timed Hanken Grotesk captions to audio tracks
-                </div>
-              </div>
-            </button>
-          </div>
-          <div className="preset-grid-2">
-            {TEXT_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              className="preset-card"
-              draggable
-              onDragStart={(e) => setDragPayload(e, { source: 'text-preset', id: preset.id })}
-              onClick={() => onAddTextPreset(preset.id)}
-            >
-              <div
-                className="preset-preview-box"
-                style={{ background: '#111116', border: '1px solid #262630' }}
-              >
-                <span
-                  style={{
-                    fontFamily: preset.style.fontFamily,
-                    fontWeight: preset.style.fontWeight,
-                    fontStyle: preset.style.italic ? 'italic' : 'normal',
-                    color: preset.style.color || '#ffffff',
-                    background: preset.style.background
-                      ? preset.style.backgroundColor || '#000000'
-                      : 'transparent',
-                    padding: preset.style.background ? '3px 7px' : '0',
-                    borderRadius: 4,
-                    fontSize: 11,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    maxWidth: '100%',
-                  }}
-                >
-                  {preset.sampleText}
-                </span>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-primary)' }}>
-                  {preset.name}
-                </span>
-                <Plus size={12} color="var(--text-muted)" />
-              </div>
-            </button>
-          ))}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: TRANSITIONS */}
-      {activeTab === 'transitions' && (
-        <div className="preset-grid-2">
-          {TRANSITION_PRESETS.map((tr) => (
-            <button
-              key={tr.id}
-              className="preset-card"
-              onClick={() => onApplyTransition(tr.id, tr.duration)}
-            >
-              <div
-                className="preset-preview-box"
-                style={{
-                  background: 'linear-gradient(135deg, #27233f 0%, #191922 100%)',
-                  border: '1px solid #302c4a',
-                }}
-              >
-                <Blend size={20} color="#a496ff" />
-              </div>
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-primary)' }}>
-                  {tr.name}
-                </div>
+                <div style={{ fontSize: 11.5, fontWeight: 500 }}>Auto Captions</div>
                 <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
-                  {tr.description} · {tr.duration}s
+                  Generate timed captions from audio tracks
                 </div>
               </div>
+              <Plus size={13} color="var(--text-muted)" />
             </button>
-          ))}
+          </div>
+          <div className="asset-grid-2">
+            {TEXT_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                className="text-specimen-card"
+                draggable
+                onDragStart={(e) => setDragPayload(e, { source: 'text-preset', id: preset.id })}
+                onClick={() => onAddTextPreset(preset.id)}
+              >
+                <div className="text-specimen-preview">
+                  <span
+                    style={{
+                      fontFamily: preset.style.fontFamily,
+                      fontWeight: preset.style.fontWeight,
+                      fontStyle: preset.style.italic ? 'italic' : 'normal',
+                      color: preset.style.color || '#ffffff',
+                      background: preset.style.background
+                        ? preset.style.backgroundColor || '#000000'
+                        : 'transparent',
+                      padding: preset.style.background ? '3px 7px' : '0',
+                      borderRadius: 3,
+                      fontSize: 10.5,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      maxWidth: '100%',
+                    }}
+                  >
+                    {preset.sampleText}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span className="look-tile-title" style={{ color: 'var(--text-primary)' }}>
+                    {preset.name}
+                  </span>
+                  <Plus size={11} color="var(--text-muted)" />
+                </div>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
-      {/* TAB 4: EFFECTS */}
+      {/* TAB 3: TRANSITIONS (Real Animated Split-Frame Footage Previews!) */}
+      {activeTab === 'transitions' && (
+        <div className="library-browser-wrap">
+          <div className="library-search-bar">
+            <div className="library-search-input-wrap">
+              <Search size={12} color="var(--text-muted)" />
+              <input
+                className="library-search-input"
+                placeholder="Search transitions…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button onClick={() => setSearchQuery('')} style={{ color: 'var(--text-muted)', display: 'flex' }}>
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="asset-grid-2">
+            {TRANSITION_PRESETS.filter(
+              (tr) => !q || tr.name.toLowerCase().includes(q) || tr.description.toLowerCase().includes(q)
+            ).map((tr) => (
+              <button
+                key={tr.id}
+                className="look-tile"
+                onClick={() => onApplyTransition(tr.id, tr.duration)}
+                title={`${tr.name} — Hover to preview motion, click to apply to active video clip`}
+              >
+                <div className="trans-stage">
+                  <img src={thumbBase} alt="" className="trans-img-a" draggable={false} />
+                  <img
+                    src="/media/clip-track.jpg"
+                    alt=""
+                    className={`trans-img-b mode-${tr.id}`}
+                    draggable={false}
+                  />
+                  <div className="trans-split-seam" />
+                  <span className="media-duration-badge">{tr.duration}s</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                  <span className="look-tile-title">{tr.name}</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: EFFECTS (Real Live-Graded Video Frame Previews + Live 4K Hover Preview!) */}
       {activeTab === 'effects' && (
-        <div className="preset-grid-2">
-          {Object.values(EFFECT_PRESETS)
-            .filter((e) => e.category === 'effect')
-            .map((fx) => (
-              <button
-                key={fx.preset}
-                className="preset-card"
-                draggable
-                onDragStart={(e) => setDragPayload(e, { source: 'effect-preset', id: fx.preset })}
-                onClick={() => onAddEffectPreset(fx.preset)}
-              >
-                <div className="preset-preview-box" style={{ background: fx.gradient }}>
-                  <Sparkles size={18} color="#ffffff" />
-                  <span
-                    className="fx-pill-badge"
-                    style={{ position: 'absolute', bottom: 5, right: 5 }}
-                  >
-                    {fx.badge}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 11, fontWeight: 500 }}>{fx.label}</span>
-                  <Plus size={12} color="var(--text-muted)" />
-                </div>
-              </button>
-            ))}
+        <div className="library-browser-wrap" onMouseLeave={() => onHoverEffectPreset(null)}>
+          <div className="library-search-bar">
+            <div className="library-search-input-wrap">
+              <Search size={12} color="var(--text-muted)" />
+              <input
+                className="library-search-input"
+                placeholder="Search optical & film effects…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button onClick={() => setSearchQuery('')} style={{ color: 'var(--text-muted)', display: 'flex' }}>
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="asset-grid-3">
+            {Object.values(EFFECT_PRESETS)
+              .filter((e) => e.category === 'effect')
+              .filter((e) => !q || e.label.toLowerCase().includes(q))
+              .map((fx) => (
+                <button
+                  key={fx.preset}
+                  className="look-tile"
+                  draggable
+                  onDragStart={(e) => setDragPayload(e, { source: 'effect-preset', id: fx.preset })}
+                  onMouseEnter={() => onHoverEffectPreset(fx.preset)}
+                  onMouseLeave={() => onHoverEffectPreset(null)}
+                  onClick={() => {
+                    onHoverEffectPreset(null);
+                    onAddEffectPreset(fx.preset);
+                  }}
+                  title={`${fx.label} — Hover to live-preview on 4K canvas, click or drag to apply`}
+                >
+                  <div className="look-thumb-box">
+                    <LookPreviewThumb presetId={fx.preset} sourceUrl={thumbBase} alt={fx.label} />
+                    <span className="look-add-dot">
+                      <Plus size={11} strokeWidth={2.5} />
+                    </span>
+                  </div>
+                  <span className="look-tile-title">{fx.label}</span>
+                </button>
+              ))}
+          </div>
         </div>
       )}
 
-      {/* TAB 5: FILTERS */}
+      {/* TAB 5: FILTERS & 35mm LUTs (Real Live-Graded Video Frame Previews + Category Filter + Live 4K Hover!) */}
       {activeTab === 'filters' && (
-        <div className="preset-grid-2">
-          {Object.values(EFFECT_PRESETS)
-            .filter((e) => e.category === 'filter')
-            .map((fx) => (
+        <div className="library-browser-wrap" onMouseLeave={() => onHoverEffectPreset(null)}>
+          <div className="library-search-bar">
+            <div className="library-search-input-wrap">
+              <Search size={12} color="var(--text-muted)" />
+              <input
+                className="library-search-input"
+                placeholder="Search filters & 35mm LUTs…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button onClick={() => setSearchQuery('')} style={{ color: 'var(--text-muted)', display: 'flex' }}>
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="filter-cat-strip">
+            {(
+              [
+                ['all', 'All'],
+                ['35mm', '35mm Film'],
+                ['color', 'Color'],
+                ['stylized', 'Stylized'],
+              ] as [FilterGroup, string][]
+            ).map(([cat, label]) => (
               <button
-                key={fx.preset}
-                className="preset-card"
-                draggable
-                onDragStart={(e) => setDragPayload(e, { source: 'filter-preset', id: fx.preset })}
-                onClick={() => onAddEffectPreset(fx.preset)}
+                key={cat}
+                className={`filter-cat-pill ${filterGroup === cat ? 'active' : ''}`}
+                onClick={() => setFilterGroup(cat)}
               >
-                <div className="preset-preview-box" style={{ background: fx.gradient }}>
-                  <span
-                    className="fx-pill-badge"
-                    style={{ position: 'absolute', bottom: 5, right: 5 }}
-                  >
-                    LUT
-                  </span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 11, fontWeight: 500 }}>{fx.label}</span>
-                  <Plus size={12} color="var(--text-muted)" />
-                </div>
+                {label}
               </button>
             ))}
+          </div>
+
+          <div className="asset-grid-3">
+            {Object.values(EFFECT_PRESETS)
+              .filter((e) => e.category === 'filter')
+              .filter((e) => filterGroup === 'all' || FILTER_GROUPS[e.preset] === filterGroup)
+              .filter((e) => !q || e.label.toLowerCase().includes(q))
+              .map((fx) => (
+                <button
+                  key={fx.preset}
+                  className="look-tile"
+                  draggable
+                  onDragStart={(e) => setDragPayload(e, { source: 'filter-preset', id: fx.preset })}
+                  onMouseEnter={() => onHoverEffectPreset(fx.preset)}
+                  onMouseLeave={() => onHoverEffectPreset(null)}
+                  onClick={() => {
+                    onHoverEffectPreset(null);
+                    onAddEffectPreset(fx.preset);
+                  }}
+                  title={`${fx.label} — Hover to live-preview on 4K canvas, click or drag to apply`}
+                >
+                  <div className="look-thumb-box">
+                    <LookPreviewThumb presetId={fx.preset} sourceUrl={thumbBase} alt={fx.label} />
+                    {fx.badge === '35mm' && <span className="look-corner-tag">35mm</span>}
+                    <span className="look-add-dot">
+                      <Plus size={11} strokeWidth={2.5} />
+                    </span>
+                  </div>
+                  <span className="look-tile-title">{fx.label}</span>
+                </button>
+              ))}
+          </div>
         </div>
       )}
 
       {/* TAB 6: TEMPLATES */}
       {activeTab === 'templates' && (
-        <div className="preset-grid-2">
+        <div className="asset-grid-2">
           {(
             [
               {
@@ -585,18 +690,19 @@ export function LeftLibraryPanel({
           ).map((tpl) => (
             <button
               key={tpl.id}
-              className="preset-card"
+              className="look-tile"
               onClick={() => onLoadTemplate(tpl.id)}
             >
-              <div className="preset-preview-box" style={{ padding: 0 }}>
+              <div className="look-thumb-box">
                 <img
                   src={tpl.thumb}
                   alt={tpl.title}
-                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  className="media-thumb-img"
+                  draggable={false}
                 />
               </div>
               <div>
-                <div style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-primary)' }}>
+                <div className="look-tile-title" style={{ color: 'var(--text-primary)' }}>
                   {tpl.title}
                 </div>
                 <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{tpl.meta}</div>

@@ -54,6 +54,7 @@ export function VideoEditorApp() {
   const [exportOpen, setExportOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [hoverEffectPreset, setHoverEffectPreset] = useState<EffectPresetId | null>(null);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -68,6 +69,20 @@ export function VideoEditorApp() {
     () => getSequenceDuration(activeSequence.clips),
     [activeSequence.clips]
   );
+
+  // Active video clip thumbnail used as live grading reference for Filter & Effect cards
+  const activePreviewThumbUrl = useMemo(() => {
+    const activeVid =
+      activeSequence.clips.find(
+        (c) =>
+          c.type === 'video' &&
+          c.mediaId &&
+          currentTime >= c.startTime &&
+          currentTime <= c.startTime + c.duration
+      ) || activeSequence.clips.find((c) => c.type === 'video' && c.mediaId);
+    const media = activeVid?.mediaId ? mediaMap.get(activeVid.mediaId) : undefined;
+    return media?.thumbnailUrl || '/media/clip-creator.jpg';
+  }, [activeSequence.clips, currentTime, mediaMap]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -733,6 +748,7 @@ export function VideoEditorApp() {
       <div className="workspace-upper">
         <LeftLibraryPanel
           mediaLibrary={state.mediaLibrary}
+          activePreviewThumbUrl={activePreviewThumbUrl}
           collapsed={leftCollapsed}
           width={leftWidth}
           onToggleCollapse={() => setLeftCollapsed((v) => !v)}
@@ -752,8 +768,9 @@ export function VideoEditorApp() {
           }}
           onAddEffectPreset={(presetId) => {
             store.addEffectPresetToTimeline(presetId, playbackClock.time);
-            showToast('Added WebGPU look effect');
+            showToast('Added color look layer');
           }}
+          onHoverEffectPreset={setHoverEffectPreset}
           onApplyTransition={handleApplyTransition}
           onLoadTemplate={(tpl) => {
             playbackClock.pause();
@@ -781,6 +798,7 @@ export function VideoEditorApp() {
           loopRange={loopRange}
           selectedClip={selectedClip}
           safeGuides={safeGuides}
+          hoverEffectPreset={hoverEffectPreset}
           onTogglePlay={handleTogglePlay}
           onToggleLoop={() => setLoopRange((v) => !v)}
           onSeek={handleSeek}
