@@ -8,6 +8,7 @@ import {
   Maximize2,
   Minimize2,
   Monitor,
+  Move,
   Pause,
   Play,
   Repeat,
@@ -24,7 +25,7 @@ import {
   TimelineClip,
 } from '../types/editor';
 import { createEffectFromPreset, EFFECT_PRESETS } from '../data/initialProject';
-import { evaluateClipTransform } from '../engine/keyframes';
+import { evaluateClipTransform, upsertOrRemoveKeyframe } from '../engine/keyframes';
 import { playbackClock } from '../engine/playbackClock';
 import { StereoBroadcastMeter } from './StereoBroadcastMeter';
 import { HybridCompositor } from '../engine/webgpuCompositor';
@@ -91,12 +92,15 @@ export function PreviewPanel({
   const vuRightRef = useRef<HTMLDivElement>(null);
   const overlayBoxRef = useRef<HTMLDivElement>(null);
   const overlayBadgeRef = useRef<HTMLDivElement>(null);
+  const videoBoxRef = useRef<HTMLDivElement>(null);
+  const videoBadgeRef = useRef<HTMLDivElement>(null);
 
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
   const [quality, setQuality] = useState<QualityMode>('Half');
   const [preferWebGPU, setPreferWebGPU] = useState(true);
   const [splitCompare, setSplitCompare] = useState(false);
   const [splitPosition, setSplitPosition] = useState(0.5);
+  const [showTransformGizmo, setShowTransformGizmo] = useState(true);
   const [openMenu, setOpenMenu] = useState<'res' | 'guides' | 'aspect' | 'quality' | 'gpu' | null>(
     null
   );
@@ -198,39 +202,66 @@ export function PreviewPanel({
     []
   );
 
-  // Sync overlay DOM box directly (fast path for 60fps keyframe motion)
+  // Sync overlay DOM boxes directly (fast path for 60fps keyframe motion)
   const syncOverlayDom = useCallback((t: number) => {
     const comp = compositorRef.current;
     const clip = selectedClipRef.current;
-    const boxEl = overlayBoxRef.current;
-    if (!comp || !boxEl || !clip || clip.type !== 'text' || clip.disabled) return;
-
     const seq = seqRef.current;
-    const track = seq.tracks.find((tr) => tr.id === clip.trackId);
-    const visible =
-      !track?.hidden && t >= clip.startTime && t <= clip.startTime + clip.duration;
-
-    if (!visible) {
-      boxEl.style.display = 'none';
-      return;
-    }
-
     const box = displayBoxRef.current;
-    const m = comp.measureTextForDisplay(clip, box.width, box.height, t);
-    if (!m) {
-      boxEl.style.display = 'none';
-      return;
+
+    const textBoxEl = overlayBoxRef.current;
+    if (textBoxEl) {
+      if (!comp || !clip || clip.type !== 'text' || clip.disabled) {
+        textBoxEl.style.display = 'none';
+      } else {
+        const track = seq.tracks.find((tr) => tr.id === clip.trackId);
+        const visible =
+          !track?.hidden && t >= clip.startTime && t <= clip.startTime + clip.duration;
+        const m = visible ? comp.measureTextForDisplay(clip, box.width, box.height, t) : null;
+        if (!m) {
+          textBoxEl.style.display = 'none';
+        } else {
+          textBoxEl.style.display = 'block';
+          textBoxEl.style.left = `${m.centerX - m.width / 2}px`;
+          textBoxEl.style.top = `${m.centerY - m.height / 2}px`;
+          textBoxEl.style.width = `${m.width}px`;
+          textBoxEl.style.height = `${m.height}px`;
+          textBoxEl.style.transform = `rotate(${m.rotation}deg)`;
+          if (overlayBadgeRef.current) {
+            overlayBadgeRef.current.textContent = `${Math.round(m.scale)}% · ${Math.round(m.rotation)}°`;
+          }
+        }
+      }
     }
 
-    boxEl.style.display = 'block';
-    boxEl.style.left = `${m.centerX - m.width / 2}px`;
-    boxEl.style.top = `${m.centerY - m.height / 2}px`;
-    boxEl.style.width = `${m.width}px`;
-    boxEl.style.height = `${m.height}px`;
-    boxEl.style.transform = `rotate(${m.rotation}deg)`;
-
-    if (overlayBadgeRef.current) {
-      overlayBadgeRef.current.textContent = `${Math.round(m.scale)}% · ${Math.round(m.rotation)}°`;
+    const vidBoxEl = videoBoxRef.current;
+    if (vidBoxEl) {
+      if (!clip || clip.type !== 'video' || clip.disabled) {
+        vidBoxEl.style.display = 'none';
+      } else {
+        const track = seq.tracks.find((tr) => tr.id === clip.trackId);
+        const visible =
+          !track?.hidden && t >= clip.startTime && t <= clip.startTime + clip.duration;
+        if (!visible) {
+          vidBoxEl.style.display = 'none';
+        } else {
+          const tr = evaluateClipTransform(clip, t);
+          const scaleFactor = clamp(tr.scale / 100, 0.1, 3.0);
+          const w = Math.max(24, box.width * scaleFactor - 4);
+          const h = Math.max(18, box.height * scaleFactor - 4);
+          const cx = box.width * (0.5 + tr.x);
+          const cy = box.height * (0.5 + tr.y);
+          vidBoxEl.style.display = 'block';
+          vidBoxEl.style.left = `${cx - w / 2}px`;
+          vidBoxEl.style.top = `${cy - h / 2}px`;
+          vidBoxEl.style.width = `${w}px`;
+          vidBoxEl.style.height = `${h}px`;
+          vidBoxEl.style.transform = `rotate(${tr.rotation}deg)`;
+          if (videoBadgeRef.current) {
+            videoBadgeRef.current.textContent = `${Math.round(tr.scale)}% · ${Math.round(tr.rotation)}°`;
+          }
+        }
+      }
     }
   }, []);
 
@@ -343,6 +374,7 @@ export function PreviewPanel({
     safeGuides,
     splitCompare,
     splitPosition,
+    showTransformGizmo,
     selectedClip,
     mediaRevision,
     renderNow,
@@ -422,6 +454,167 @@ export function PreviewPanel({
         return;
       }
     }
+  };
+
+  // Determine whether selected video clip is active for direct on-canvas transform gizmo
+  const activeSelectedVideoClip = useMemo(() => {
+    if (!showTransformGizmo || !selectedClip || selectedClip.type !== 'video' || selectedClip.disabled) {
+      return null;
+    }
+    const track = sequence.tracks.find((tr) => tr.id === selectedClip.trackId);
+    if (track?.hidden) return null;
+    return selectedClip;
+  }, [showTransformGizmo, selectedClip, sequence.tracks]);
+
+  // Direct on-canvas pan for Video clip (with magnetic snap-to-center guides)
+  const startMoveVideo = (e: React.MouseEvent) => {
+    if (!activeSelectedVideoClip) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onCommitDragHistory();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const t = playbackClock.time;
+    const localT = clamp(t - activeSelectedVideoClip.startTime, 0, activeSelectedVideoClip.duration);
+    const baseTr = evaluateClipTransform(activeSelectedVideoClip, t);
+
+    const onMove = (ev: MouseEvent) => {
+      const dx = (ev.clientX - startX) / displayBox.width;
+      const dy = (ev.clientY - startY) / displayBox.height;
+      let nextX = clamp(baseTr.x + dx, -0.85, 0.85);
+      let nextY = clamp(baseTr.y + dy, -0.85, 0.85);
+
+      const snapV = Math.abs(nextX) < 0.018;
+      const snapH = Math.abs(nextY) < 0.018;
+      if (snapV) nextX = 0;
+      if (snapH) nextY = 0;
+      setSnapGuide({ v: snapV, h: snapH });
+
+      onUpdateClip(
+        activeSelectedVideoClip.id,
+        (c) => {
+          let next: TimelineClip = { ...c, transform: { ...baseTr, x: nextX, y: nextY } };
+          if (c.keyframes?.x?.length) next = upsertOrRemoveKeyframe(next, 'x', localT, nextX, 'upsert');
+          if (c.keyframes?.y?.length) next = upsertOrRemoveKeyframe(next, 'y', localT, nextY, 'upsert');
+          return next;
+        },
+        false
+      );
+    };
+
+    const onUp = () => {
+      setSnapGuide({ v: false, h: false });
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  // Direct on-canvas corner scale for Video clip
+  const startResizeVideo = (e: React.MouseEvent, signX: number, signY: number) => {
+    if (!activeSelectedVideoClip) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onCommitDragHistory();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const t = playbackClock.time;
+    const localT = clamp(t - activeSelectedVideoClip.startTime, 0, activeSelectedVideoClip.duration);
+    const baseTr = evaluateClipTransform(activeSelectedVideoClip, t);
+
+    const onMove = (ev: MouseEvent) => {
+      const dx = (ev.clientX - startX) * signX;
+      const dy = (ev.clientY - startY) * signY;
+      const delta = (dx + dy) / 2.6;
+      let nextScale = clamp(Math.round(baseTr.scale + delta), 12, 250);
+      if (Math.abs(nextScale - 100) <= 2) nextScale = 100;
+
+      onUpdateClip(
+        activeSelectedVideoClip.id,
+        (c) => {
+          let next: TimelineClip = { ...c, transform: { ...baseTr, scale: nextScale } };
+          if (c.keyframes?.scale?.length) {
+            next = upsertOrRemoveKeyframe(next, 'scale', localT, nextScale, 'upsert');
+          }
+          return next;
+        },
+        false
+      );
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  // Direct on-canvas rotation knob for Video clip
+  const startRotateVideo = (e: React.MouseEvent) => {
+    if (!activeSelectedVideoClip || !canvasRef.current) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onCommitDragHistory();
+
+    const t = playbackClock.time;
+    const localT = clamp(t - activeSelectedVideoClip.startTime, 0, activeSelectedVideoClip.duration);
+    const baseTr = evaluateClipTransform(activeSelectedVideoClip, t);
+    const rect = canvasRef.current.getBoundingClientRect();
+    const cx = rect.left + displayBox.width * (0.5 + baseTr.x);
+    const cy = rect.top + displayBox.height * (0.5 + baseTr.y);
+
+    const onMove = (ev: MouseEvent) => {
+      const angleRad = Math.atan2(ev.clientY - cy, ev.clientX - cx);
+      let deg = Math.round((angleRad * 180) / Math.PI + 90);
+      if (deg > 180) deg -= 360;
+      if (deg < -180) deg += 360;
+      for (const snapDeg of [-90, -45, 0, 45, 90]) {
+        if (Math.abs(deg - snapDeg) <= 3) {
+          deg = snapDeg;
+          break;
+        }
+      }
+      onUpdateClip(
+        activeSelectedVideoClip.id,
+        (c) => {
+          let next: TimelineClip = { ...c, transform: { ...baseTr, rotation: deg } };
+          if (c.keyframes?.rotation?.length) {
+            next = upsertOrRemoveKeyframe(next, 'rotation', localT, deg, 'upsert');
+          }
+          return next;
+        },
+        false
+      );
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const resetVideoTransform = (e: React.MouseEvent) => {
+    if (!activeSelectedVideoClip) return;
+    e.stopPropagation();
+    onUpdateClip(activeSelectedVideoClip.id, (c) => ({
+      ...c,
+      transform: {
+        ...(c.transform || evaluateClipTransform(c, playbackClock.time)),
+        x: 0,
+        y: 0,
+        scale: 100,
+        rotation: 0,
+      },
+    }));
   };
 
   // Determine whether selected text clip is active
@@ -713,8 +906,17 @@ export function PreviewPanel({
           )}
         </div>
 
-        {/* Right A|B Grade Compare + Guides Toggle */}
+        {/* Right On-Canvas Transform + A|B Grade Compare + Guides Toggle */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <button
+            className={`gpu-pill-btn ${showTransformGizmo ? 'ab-active' : ''}`}
+            style={{ padding: '0 6px' }}
+            title="Toggle On-Canvas Video Transform Handles"
+            onClick={() => setShowTransformGizmo((v) => !v)}
+          >
+            <Move size={11} />
+          </button>
+
           <button
             className={`gpu-pill-btn ${splitCompare ? 'ab-active' : ''}`}
             title="Split-Screen Compare (Left: Original · Right: Graded)"
@@ -905,7 +1107,45 @@ export function PreviewPanel({
             </>
           )}
 
-          {/* Interactive Purple Transform Bounding Box */}
+          {/* Direct On-Canvas Video Transform Box (Pan / Scale / Rotate / PiP) */}
+          {activeSelectedVideoClip && !splitCompare && (
+            <div
+              ref={videoBoxRef}
+              className="video-transform-box"
+              style={{ display: 'none' }}
+              onMouseDown={startMoveVideo}
+              onDoubleClick={resetVideoTransform}
+              title="Drag to reframe · Drag corners to scale · Double-click to reset transform"
+            >
+              <div className="transform-rotate-stem" style={{ top: -18, height: 14 }} />
+              <div
+                className="transform-rotate-knob"
+                style={{ top: -22 }}
+                onMouseDown={startRotateVideo}
+                title="Drag to rotate video"
+              />
+              {(
+                [
+                  ['0%', '0%', -1, -1, 'nwse-resize'],
+                  ['100%', '0%', 1, -1, 'nesw-resize'],
+                  ['100%', '100%', 1, 1, 'nwse-resize'],
+                  ['0%', '100%', -1, 1, 'nesw-resize'],
+                ] as const
+              ).map(([left, top, sx, sy, cursor], i) => (
+                <div
+                  key={i}
+                  className="transform-handle"
+                  style={{ left, top, cursor }}
+                  onMouseDown={(e) => startResizeVideo(e, sx, sy)}
+                />
+              ))}
+              <div ref={videoBadgeRef} className="transform-badge-pill" style={{ bottom: 6 }}>
+                100% · 0°
+              </div>
+            </div>
+          )}
+
+          {/* Interactive Text Transform Bounding Box */}
           {activeSelectedTextClip && (
             <div
               ref={overlayBoxRef}

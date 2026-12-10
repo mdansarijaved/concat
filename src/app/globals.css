@@ -1079,6 +1079,22 @@ button:disabled {
   cursor: move;
   box-sizing: border-box;
   pointer-events: auto;
+  z-index: 20;
+}
+
+.video-transform-box {
+  position: absolute;
+  border: 1px dashed rgba(56, 189, 248, 0.72);
+  cursor: move;
+  box-sizing: border-box;
+  pointer-events: auto;
+  z-index: 18;
+  transition: border-color 0.14s;
+}
+
+.video-transform-box:hover {
+  border-style: solid;
+  border-color: var(--accent-bright);
 }
 
 .transform-handle {
