@@ -1,21 +1,32 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
+  Cpu,
   Frame,
   Maximize2,
   Minimize2,
   Monitor,
   Pause,
   Play,
+  Repeat,
   SkipBack,
   SkipForward,
   StepBack,
   StepForward,
 } from 'lucide-react';
-import { MediaItem, Sequence, TimelineClip } from '../types/editor';
-import { measureTextClipBox, renderCompositeFrame, TextBoxMetrics } from '../utils/compositor';
+import {
+  EngineStats,
+  MediaItem,
+  RenderBackend,
+  Sequence,
+  TimelineClip,
+} from '../types/editor';
+import { evaluateClipTransform } from '../engine/keyframes';
+import { playbackClock } from '../engine/playbackClock';
+import { HybridCompositor } from '../engine/webgpuCompositor';
+import { audioEngine } from '../utils/audioEngine';
 import { mediaCache } from '../utils/mediaLoader';
 import { clamp, formatTimecode, parseTimecode } from '../utils/timecode';
 
@@ -25,9 +36,12 @@ interface PreviewPanelProps {
   currentTime: number;
   totalDuration: number;
   isPlaying: boolean;
+  shuttleRate: number;
+  loopRange: boolean;
   selectedClip: TimelineClip | null;
   safeGuides: boolean;
   onTogglePlay: () => void;
+  onToggleLoop: () => void;
   onSeek: (time: number) => void;
   onSelectClip: (clipId: string | null) => void;
   onUpdateClip: (
@@ -40,13 +54,7 @@ interface PreviewPanelProps {
   onToggleSafeGuides: () => void;
 }
 
-type QualityMode = 'Full' | 'Half' | 'Quarter';
-
-const QUALITY_SCALE: Record<QualityMode, number> = {
-  Full: 1,
-  Half: 0.65,
-  Quarter: 0.4,
-};
+type QualityMode = '4K Native' | 'Full' | 'Half' | 'Quarter';
 
 export function PreviewPanel({
   sequence,
@@ -54,9 +62,12 @@ export function PreviewPanel({
   currentTime,
   totalDuration,
   isPlaying,
+  shuttleRate,
+  loopRange,
   selectedClip,
   safeGuides,
   onTogglePlay,
+  onToggleLoop,
   onSeek,
   onSelectClip,
   onUpdateClip,
@@ -66,27 +77,241 @@ export function PreviewPanel({
 }: PreviewPanelProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasHostRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const compositorRef = useRef<HybridCompositor | null>(null);
+
+  // Direct DOM refs for zero-React-rerender 60fps updates
+  const timeInputRef = useRef<HTMLInputElement>(null);
+  const vuLeftRef = useRef<HTMLDivElement>(null);
+  const vuRightRef = useRef<HTMLDivElement>(null);
+  const overlayBoxRef = useRef<HTMLDivElement>(null);
+  const overlayBadgeRef = useRef<HTMLDivElement>(null);
 
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
   const [quality, setQuality] = useState<QualityMode>('Half');
-  const [openMenu, setOpenMenu] = useState<'res' | 'guides' | 'aspect' | 'quality' | null>(null);
+  const [preferWebGPU, setPreferWebGPU] = useState(true);
+  const [openMenu, setOpenMenu] = useState<'res' | 'guides' | 'aspect' | 'quality' | 'gpu' | null>(
+    null
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mediaRevision, setMediaRevision] = useState(0);
-  const [timeInput, setTimeInput] = useState(() => formatTimecode(currentTime, sequence.fps));
   const [isEditingTime, setIsEditingTime] = useState(false);
+  const [timeDraft, setTimeDraft] = useState(() => formatTimecode(currentTime, sequence.fps));
   const [inlineEditingText, setInlineEditingText] = useState(false);
   const [snapGuide, setSnapGuide] = useState<{ v: boolean; h: boolean }>({ v: false, h: false });
-  const [textMetrics, setTextMetrics] = useState<TextBoxMetrics | null>(null);
 
-  // Sync timecode box when not actively typing
-  useEffect(() => {
-    if (!isEditingTime) {
-      setTimeInput(formatTimecode(currentTime, sequence.fps));
+  const [engineStats, setEngineStats] = useState<EngineStats>({
+    backend: 'webgpu',
+    adapterName: 'Initializing GPU…',
+    fps: 60,
+    frameTimeMs: 0.8,
+    gpuWidth: 1920,
+    gpuHeight: 1080,
+    droppedFrames: 0,
+  });
+
+  // Latest state refs so 60fps clock callback never goes stale
+  const seqRef = useRef(sequence);
+  const mediaMapRef = useRef(mediaMap);
+  const safeGuidesRef = useRef(safeGuides);
+  const qualityRef = useRef(quality);
+  const selectedClipRef = useRef(selectedClip);
+  const isEditingTimeRef = useRef(isEditingTime);
+  seqRef.current = sequence;
+  mediaMapRef.current = mediaMap;
+  safeGuidesRef.current = safeGuides;
+  qualityRef.current = quality;
+  selectedClipRef.current = selectedClip;
+  isEditingTimeRef.current = isEditingTime;
+
+  // Compute fitted display rectangle
+  const displayBox = useMemo(() => {
+    const aspect = sequence.width / Math.max(1, sequence.height);
+    const padW = Math.max(140, stageSize.width - 52);
+    const padH = Math.max(100, stageSize.height - 28);
+    let w = padW;
+    let h = w / aspect;
+    if (h > padH) {
+      h = padH;
+      w = h * aspect;
     }
-  }, [currentTime, sequence.fps, isEditingTime]);
+    return {
+      width: Math.max(160, Math.round(w)),
+      height: Math.max(90, Math.round(h)),
+    };
+  }, [stageSize, sequence.width, sequence.height]);
 
-  // Trigger re-render when media assets finish loading or fonts finish loading
+  const displayBoxRef = useRef(displayBox);
+  displayBoxRef.current = displayBox;
+
+  const getRenderResolution = useCallback(
+    (q: QualityMode, box: { width: number; height: number }, seq: Sequence) => {
+      if (q === '4K Native') {
+        return { w: seq.width, h: seq.height };
+      }
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const scale = q === 'Full' ? 1.0 : q === 'Half' ? 0.72 : 0.42;
+      const maxDim = q === 'Full' ? 2560 : q === 'Half' ? 1600 : 854;
+      let w = Math.max(320, Math.round(box.width * dpr * scale));
+      let h = Math.max(180, Math.round(box.height * dpr * scale));
+      if (w > maxDim || h > maxDim) {
+        const k = maxDim / Math.max(w, h);
+        w = Math.round(w * k);
+        h = Math.round(h * k);
+      }
+      return { w, h };
+    },
+    []
+  );
+
+  // Sync overlay DOM box directly (fast path for 60fps keyframe motion)
+  const syncOverlayDom = useCallback((t: number) => {
+    const comp = compositorRef.current;
+    const clip = selectedClipRef.current;
+    const boxEl = overlayBoxRef.current;
+    if (!comp || !boxEl || !clip || clip.type !== 'text' || clip.disabled) return;
+
+    const seq = seqRef.current;
+    const track = seq.tracks.find((tr) => tr.id === clip.trackId);
+    const visible =
+      !track?.hidden && t >= clip.startTime && t <= clip.startTime + clip.duration;
+
+    if (!visible) {
+      boxEl.style.display = 'none';
+      return;
+    }
+
+    const box = displayBoxRef.current;
+    const m = comp.measureTextForDisplay(clip, box.width, box.height, t);
+    if (!m) {
+      boxEl.style.display = 'none';
+      return;
+    }
+
+    boxEl.style.display = 'block';
+    boxEl.style.left = `${m.centerX - m.width / 2}px`;
+    boxEl.style.top = `${m.centerY - m.height / 2}px`;
+    boxEl.style.width = `${m.width}px`;
+    boxEl.style.height = `${m.height}px`;
+    boxEl.style.transform = `rotate(${m.rotation}deg)`;
+
+    if (overlayBadgeRef.current) {
+      overlayBadgeRef.current.textContent = `${Math.round(m.scale)}% · ${Math.round(m.rotation)}°`;
+    }
+  }, []);
+
+  // Core frame render function (called by 60fps clock AND on state edits)
+  const renderNow = useCallback(
+    (t: number, playing: boolean) => {
+      const comp = compositorRef.current;
+      if (!comp) return;
+      const seq = seqRef.current;
+      const box = displayBoxRef.current;
+      const { w, h } = getRenderResolution(qualityRef.current, box, seq);
+
+      const costMs = comp.render(w, h, seq, t, mediaMapRef.current, {
+        isPlaying: playing,
+        safeGuides: safeGuidesRef.current,
+      });
+      playbackClock.recordRenderCost(costMs);
+
+      // Direct DOM updates (zero React re-renders!)
+      if (!isEditingTimeRef.current && timeInputRef.current) {
+        timeInputRef.current.value = formatTimecode(t, seq.fps);
+      }
+
+      syncOverlayDom(t);
+
+      // Update live Stereo VU Audio Meter bars
+      if (vuLeftRef.current && vuRightRef.current) {
+        const levels = playing ? audioEngine.getMeterLevels() : { left: 0, right: 0 };
+        vuLeftRef.current.style.height = `${Math.round(levels.left * 100)}%`;
+        vuRightRef.current.style.height = `${Math.round(levels.right * 100)}%`;
+      }
+    },
+    [getRenderResolution, syncOverlayDom]
+  );
+
+  // Initialize fresh canvas & WebGPU/Canvas2D HybridCompositor whenever backend preference changes
+  useEffect(() => {
+    const host = canvasHostRef.current;
+    if (!host) return;
+    let cancelled = false;
+
+    // A canvas cannot switch context type from webgpu <-> 2d once bound, so mount a clean canvas element
+    const canvas = document.createElement('canvas');
+    canvas.className = 'preview-canvas';
+    host.innerHTML = '';
+    host.appendChild(canvas);
+    canvasRef.current = canvas;
+
+    const comp = new HybridCompositor(canvas);
+    compositorRef.current = comp;
+
+    comp.init(preferWebGPU).then(({ backend, adapterName }) => {
+      if (cancelled) {
+        comp.dispose();
+        return;
+      }
+      const { w, h } = getRenderResolution(qualityRef.current, displayBoxRef.current, seqRef.current);
+      setEngineStats((prev) => ({
+        ...prev,
+        backend,
+        adapterName,
+        gpuWidth: w,
+        gpuHeight: h,
+      }));
+      renderNow(playbackClock.time, playbackClock.isPlaying);
+    });
+
+    return () => {
+      cancelled = true;
+      comp.dispose();
+      compositorRef.current = null;
+    };
+  }, [preferWebGPU, getRenderResolution, renderNow]);
+
+  // Subscribe directly to the 60fps playback clock
+  useEffect(() => {
+    const unsubFrame = playbackClock.subscribeFrame((t, playing) => {
+      renderNow(t, playing);
+    });
+    const unsubStats = playbackClock.subscribeStats((fps, frameTimeMs, droppedFrames) => {
+      const { w, h } = getRenderResolution(qualityRef.current, displayBoxRef.current, seqRef.current);
+      setEngineStats((prev) => ({
+        ...prev,
+        fps,
+        frameTimeMs,
+        droppedFrames,
+        gpuWidth: w,
+        gpuHeight: h,
+      }));
+    });
+    return () => {
+      unsubFrame();
+      unsubStats();
+    };
+  }, [getRenderResolution, renderNow]);
+
+  // Re-render frame whenever sequence data, selection, quality, display size, or loaded media changes
+  useEffect(() => {
+    renderNow(playbackClock.time, playbackClock.isPlaying);
+    const { w, h } = getRenderResolution(quality, displayBox, sequence);
+    setEngineStats((prev) => ({ ...prev, gpuWidth: w, gpuHeight: h }));
+  }, [
+    sequence,
+    mediaMap,
+    displayBox,
+    quality,
+    safeGuides,
+    selectedClip,
+    mediaRevision,
+    renderNow,
+    getRenderResolution,
+  ]);
+
+  // Trigger re-render when media assets or web fonts finish loading
   useEffect(() => {
     const unsub = mediaCache.subscribe(() => setMediaRevision((r) => r + 1));
     if (typeof document !== 'undefined' && document.fonts) {
@@ -109,7 +334,7 @@ export function PreviewPanel({
     return () => ro.disconnect();
   }, []);
 
-  // Close menus on outside click
+  // Close popovers on outside click
   useEffect(() => {
     const onDocDown = (e: MouseEvent) => {
       if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
@@ -120,111 +345,38 @@ export function PreviewPanel({
     return () => document.removeEventListener('mousedown', onDocDown);
   }, []);
 
-  // Fullscreen listener
   useEffect(() => {
-    const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
-    };
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Compute exact fitted display rectangle for the canvas
-  const displayBox = useMemo(() => {
-    const aspect = sequence.width / Math.max(1, sequence.height);
-    const padW = Math.max(120, stageSize.width - 40);
-    const padH = Math.max(100, stageSize.height - 28);
-    let w = padW;
-    let h = w / aspect;
-    if (h > padH) {
-      h = padH;
-      w = h * aspect;
-    }
-    return {
-      width: Math.max(160, Math.round(w)),
-      height: Math.max(90, Math.round(h)),
-    };
-  }, [stageSize, sequence.width, sequence.height]);
-
-  // Determine whether selected text clip is visible at playhead
-  const activeSelectedTextClip = useMemo(() => {
-    if (!selectedClip || selectedClip.type !== 'text' || selectedClip.disabled) return null;
-    const track = sequence.tracks.find((t) => t.id === selectedClip.trackId);
-    if (track?.hidden) return null;
-    if (
-      currentTime >= selectedClip.startTime &&
-      currentTime <= selectedClip.startTime + selectedClip.duration
-    ) {
-      return selectedClip;
-    }
-    return null;
-  }, [selectedClip, sequence.tracks, currentTime]);
-
-  // Render composite frame to canvas
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const q = QUALITY_SCALE[quality];
-    const renderW = Math.max(320, Math.round(displayBox.width * dpr * q));
-    const renderH = Math.max(180, Math.round(displayBox.height * dpr * q));
-
-    if (canvas.width !== renderW || canvas.height !== renderH) {
-      canvas.width = renderW;
-      canvas.height = renderH;
-    }
-
-    renderCompositeFrame(ctx, renderW, renderH, sequence, currentTime, mediaMap, {
-      isPlaying,
-      safeGuides,
-    });
-
-    if (activeSelectedTextClip) {
-      const m = measureTextClipBox(ctx, activeSelectedTextClip, displayBox.width, displayBox.height);
-      setTextMetrics(m);
-    } else {
-      setTextMetrics(null);
-    }
-  }, [
-    sequence,
-    currentTime,
-    mediaMap,
-    displayBox.width,
-    displayBox.height,
-    quality,
-    isPlaying,
-    safeGuides,
-    mediaRevision,
-    activeSelectedTextClip,
-  ]);
-
   // Direct Canvas Hit-Test for selecting visible text clips
-  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleStageCanvasClick = (e: React.MouseEvent<HTMLDivElement>) => {
     setInlineEditingText(false);
+    const comp = compositorRef.current;
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!comp || !canvas) return;
+
     const rect = canvas.getBoundingClientRect();
     const clickX = e.clientX - rect.left;
     const clickY = e.clientY - rect.top;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const t = playbackClock.time;
 
-    const visibleTrackIds = new Set(sequence.tracks.filter((t) => !t.hidden).map((t) => t.id));
+    const visibleTrackIds = new Set(sequence.tracks.filter((tr) => !tr.hidden).map((tr) => tr.id));
     const textClips = sequence.clips.filter(
       (c) =>
         c.type === 'text' &&
         !c.disabled &&
         visibleTrackIds.has(c.trackId) &&
-        currentTime >= c.startTime &&
-        currentTime <= c.startTime + c.duration
+        t >= c.startTime &&
+        t <= c.startTime + c.duration
     );
 
     for (const clip of textClips) {
-      const m = measureTextClipBox(ctx, clip, displayBox.width, displayBox.height);
+      const m = comp.measureTextForDisplay(clip, displayBox.width, displayBox.height, t);
       if (
+        m &&
         Math.abs(clickX - m.centerX) <= m.width / 2 + 8 &&
         Math.abs(clickY - m.centerY) <= m.height / 2 + 8
       ) {
@@ -233,6 +385,14 @@ export function PreviewPanel({
       }
     }
   };
+
+  // Determine whether selected text clip is active
+  const activeSelectedTextClip = useMemo(() => {
+    if (!selectedClip || selectedClip.type !== 'text' || selectedClip.disabled) return null;
+    const track = sequence.tracks.find((tr) => tr.id === selectedClip.trackId);
+    if (track?.hidden) return null;
+    return selectedClip;
+  }, [selectedClip, sequence.tracks]);
 
   // Drag to move caption box
   const startMoveOverlay = (e: React.MouseEvent) => {
@@ -243,13 +403,8 @@ export function PreviewPanel({
 
     const startX = e.clientX;
     const startY = e.clientY;
-    const baseTr = activeSelectedTextClip.transform || {
-      x: 0,
-      y: 0.37,
-      scale: 69,
-      rotation: 0,
-      opacity: 100,
-    };
+    const t = playbackClock.time;
+    const baseTr = evaluateClipTransform(activeSelectedTextClip, t);
 
     const onMove = (ev: MouseEvent) => {
       const dx = (ev.clientX - startX) / displayBox.width;
@@ -280,22 +435,16 @@ export function PreviewPanel({
     window.addEventListener('mouseup', onUp);
   };
 
-  // Drag corner/edge handle to resize caption scale
+  // Drag handle to scale caption
   const startResizeOverlay = (e: React.MouseEvent, signX: number, signY: number) => {
-    if (!activeSelectedTextClip || !textMetrics) return;
+    if (!activeSelectedTextClip) return;
     e.stopPropagation();
     e.preventDefault();
     onCommitDragHistory();
 
     const startX = e.clientX;
     const startY = e.clientY;
-    const baseTr = activeSelectedTextClip.transform || {
-      x: 0,
-      y: 0.37,
-      scale: 69,
-      rotation: 0,
-      opacity: 100,
-    };
+    const baseTr = evaluateClipTransform(activeSelectedTextClip, playbackClock.time);
 
     const onMove = (ev: MouseEvent) => {
       const dx = (ev.clientX - startX) * (signX || 0);
@@ -318,30 +467,32 @@ export function PreviewPanel({
     window.addEventListener('mouseup', onUp);
   };
 
-  // Drag top knob to rotate caption
+  // Drag rotation knob
   const startRotateOverlay = (e: React.MouseEvent) => {
-    if (!activeSelectedTextClip || !textMetrics || !canvasRef.current) return;
+    if (!activeSelectedTextClip || !canvasRef.current || !compositorRef.current) return;
     e.stopPropagation();
     e.preventDefault();
     onCommitDragHistory();
 
+    const t = playbackClock.time;
+    const m = compositorRef.current.measureTextForDisplay(
+      activeSelectedTextClip,
+      displayBox.width,
+      displayBox.height,
+      t
+    );
+    if (!m) return;
+
     const rect = canvasRef.current.getBoundingClientRect();
-    const cx = rect.left + textMetrics.centerX;
-    const cy = rect.top + textMetrics.centerY;
-    const baseTr = activeSelectedTextClip.transform || {
-      x: 0,
-      y: 0.37,
-      scale: 69,
-      rotation: 0,
-      opacity: 100,
-    };
+    const cx = rect.left + m.centerX;
+    const cy = rect.top + m.centerY;
+    const baseTr = evaluateClipTransform(activeSelectedTextClip, t);
 
     const onMove = (ev: MouseEvent) => {
       const angleRad = Math.atan2(ev.clientY - cy, ev.clientX - cx);
       let deg = Math.round((angleRad * 180) / Math.PI + 90);
       if (deg > 180) deg -= 360;
       if (deg < -180) deg += 360;
-      // Soft snap to cardinal angles
       for (const snapDeg of [-90, -45, 0, 45, 90]) {
         if (Math.abs(deg - snapDeg) <= 3) {
           deg = snapDeg;
@@ -374,12 +525,95 @@ export function PreviewPanel({
   };
 
   const frameStep = 1 / sequence.fps;
+  const inlinePos = useMemo(() => {
+    if (!inlineEditingText || !activeSelectedTextClip || !compositorRef.current) return null;
+    return compositorRef.current.measureTextForDisplay(
+      activeSelectedTextClip,
+      displayBox.width,
+      displayBox.height,
+      playbackClock.time
+    );
+  }, [inlineEditingText, activeSelectedTextClip, displayBox.width, displayBox.height]);
 
   return (
     <section className="studio-panel preview-panel" ref={panelRef}>
       {/* Top Preview Header */}
       <div className="preview-header">
-        <span className="preview-label">Preview</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span className="preview-label">Preview</span>
+
+          {/* Subtle Hardware GPU Telemetry Pill */}
+          <div style={{ position: 'relative' }}>
+            <button
+              className="gpu-pill-btn"
+              onClick={() => setOpenMenu(openMenu === 'gpu' ? null : 'gpu')}
+              title="GPU Compositor & 4K60 Telemetry"
+            >
+              <span
+                className="gpu-dot"
+                style={{
+                  background: engineStats.backend === 'webgpu' ? '#4ade80' : '#f59e0b',
+                }}
+              />
+              <span>{engineStats.backend === 'webgpu' ? 'WebGPU' : 'Canvas2D'}</span>
+              {isPlaying && (
+                <span style={{ color: 'var(--text-muted)', marginLeft: 2 }}>
+                  {engineStats.fps}fps
+                </span>
+              )}
+            </button>
+
+            {openMenu === 'gpu' && (
+              <div className="dropdown-menu" style={{ minWidth: 248, padding: 10, gap: 7 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 11.5 }}>
+                  <Cpu size={13} color="#a89bff" />
+                  <span>4K 60fps Render Engine</span>
+                </div>
+                <div className="gpu-stat-row">
+                  <span>Backend</span>
+                  <span style={{ color: engineStats.backend === 'webgpu' ? '#86efac' : '#fcd34d' }}>
+                    {engineStats.backend === 'webgpu' ? 'WebGPU WGSL' : 'Canvas 2D Fallback'}
+                  </span>
+                </div>
+                <div className="gpu-stat-row">
+                  <span>Adapter</span>
+                  <span style={{ maxWidth: 145, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {engineStats.adapterName}
+                  </span>
+                </div>
+                <div className="gpu-stat-row">
+                  <span>Surface Buffer</span>
+                  <span>
+                    {engineStats.gpuWidth} × {engineStats.gpuHeight}
+                  </span>
+                </div>
+                <div className="gpu-stat-row">
+                  <span>Frame Pacing</span>
+                  <span>
+                    {engineStats.fps} fps · {engineStats.frameTimeMs} ms
+                  </span>
+                </div>
+                <div className="gpu-stat-row">
+                  <span>Dropped Frames</span>
+                  <span>{engineStats.droppedFrames}</span>
+                </div>
+                <div className="dropdown-divider" />
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setPreferWebGPU((v) => !v);
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>Use WebGPU Acceleration</span>
+                  <span style={{ color: preferWebGPU ? '#a89bff' : 'var(--text-muted)', fontSize: 10 }}>
+                    {preferWebGPU ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
 
         {/* Center Resolution & FPS Dropdown */}
         <div className="preview-res-wrap">
@@ -391,28 +625,26 @@ export function PreviewPanel({
             {sequence.width} × {sequence.height} · {sequence.fps} fps
           </button>
           {openMenu === 'res' && (
-            <div className="dropdown-menu" style={{ left: '50%', transform: 'translateX(-50%)', minWidth: 196 }}>
+            <div className="dropdown-menu" style={{ left: '50%', transform: 'translateX(-50%)', minWidth: 210 }}>
               {(
                 [
-                  [3840, 2160, '4K UHD (16:9)'],
-                  [1920, 1080, 'Full HD (16:9)'],
-                  [1080, 1920, 'Vertical Reel (9:16)'],
-                  [1080, 1080, 'Square Post (1:1)'],
-                  [1080, 1350, 'Portrait Feed (4:5)'],
+                  [3840, 2160, 60, '4K UHD · 60fps (16:9)'],
+                  [3840, 2160, 30, '4K UHD · 30fps (16:9)'],
+                  [1920, 1080, 60, 'Full HD · 60fps (16:9)'],
+                  [1080, 1920, 60, 'Vertical Reel · 60fps (9:16)'],
+                  [1080, 1080, 60, 'Square · 60fps (1:1)'],
+                  [1080, 1350, 30, 'Portrait Feed · 30fps (4:5)'],
                 ] as const
-              ).map(([w, h, label]) => (
+              ).map(([w, h, f, label]) => (
                 <button
                   key={label}
                   className="dropdown-item"
                   onClick={() => {
-                    onSetSequenceFormat(w, h);
+                    onSetSequenceFormat(w, h, f);
                     setOpenMenu(null);
                   }}
                 >
                   <span>{label}</span>
-                  <span className="dropdown-shortcut">
-                    {w}×{h}
-                  </span>
                 </button>
               ))}
             </div>
@@ -431,7 +663,7 @@ export function PreviewPanel({
             <ChevronDown size={11} />
           </button>
           {openMenu === 'guides' && (
-            <div className="dropdown-menu align-right" style={{ minWidth: 168 }}>
+            <div className="dropdown-menu align-right" style={{ minWidth: 175 }}>
               <button
                 className="dropdown-item"
                 onClick={() => {
@@ -444,38 +676,42 @@ export function PreviewPanel({
                   {safeGuides ? 'ON' : 'OFF'}
                 </span>
               </button>
+              <button
+                className="dropdown-item"
+                onClick={() => {
+                  setQuality('4K Native');
+                  setOpenMenu(null);
+                }}
+              >
+                <span>Force 4K Native Buffer</span>
+                {quality === '4K Native' && <span style={{ color: '#a89bff', fontSize: 10 }}>●</span>}
+              </button>
             </div>
           )}
         </div>
       </div>
 
-      {/* Center Video Monitor Stage */}
+      {/* Center Video Monitor Stage + Slim Stereo VU Meter */}
       <div className="preview-stage" ref={stageRef}>
         <div
           className="preview-canvas-shell"
           style={{ width: displayBox.width, height: displayBox.height }}
         >
-          <canvas
-            ref={canvasRef}
-            className="preview-canvas"
-            onClick={handleCanvasClick}
+          <div
+            ref={canvasHostRef}
+            style={{ width: '100%', height: '100%' }}
+            onClick={handleStageCanvasClick}
           />
 
-          {/* Center Magnetic Snap Guides */}
           {snapGuide.v && <div className="snap-guide-v" />}
           {snapGuide.h && <div className="snap-guide-h" />}
 
-          {/* Interactive Purple Transform Box around Selected Active Caption */}
-          {activeSelectedTextClip && textMetrics && (
+          {/* Interactive Purple Transform Bounding Box */}
+          {activeSelectedTextClip && (
             <div
+              ref={overlayBoxRef}
               className="transform-overlay-box"
-              style={{
-                left: textMetrics.centerX - textMetrics.width / 2,
-                top: textMetrics.centerY - textMetrics.height / 2,
-                width: textMetrics.width,
-                height: textMetrics.height,
-                transform: `rotate(${textMetrics.rotation}deg)`,
-              }}
+              style={{ display: 'none' }}
               onMouseDown={startMoveOverlay}
               onDoubleClick={(e) => {
                 e.stopPropagation();
@@ -483,7 +719,6 @@ export function PreviewPanel({
               }}
               title="Drag to move · Drag handles to scale · Double-click to edit caption"
             >
-              {/* Top Rotation Stem + Handle */}
               <div className="transform-rotate-stem" />
               <div
                 className="transform-rotate-knob"
@@ -491,7 +726,6 @@ export function PreviewPanel({
                 title="Drag to rotate"
               />
 
-              {/* 8 Resize Handles */}
               {(
                 [
                   ['0%', '0%', -1, -1, 'nwse-resize'],
@@ -512,24 +746,23 @@ export function PreviewPanel({
                 />
               ))}
 
-              {/* Signature Purple Scale & Rotation Pill Badge ("69% · 0°") */}
-              <div className="transform-badge-pill">
-                {Math.round(textMetrics.scale)}% · {Math.round(textMetrics.rotation)}°
+              <div ref={overlayBadgeRef} className="transform-badge-pill">
+                69% · 0°
               </div>
             </div>
           )}
 
-          {/* Inline Double-Click Text Editor */}
-          {inlineEditingText && activeSelectedTextClip && textMetrics && (
+          {/* Inline Double-Click Caption Editor */}
+          {inlineEditingText && activeSelectedTextClip && inlinePos && (
             <input
               className="inline-caption-editor"
               autoFocus
               value={activeSelectedTextClip.text ?? activeSelectedTextClip.name}
               style={{
-                left: textMetrics.centerX,
-                top: textMetrics.centerY,
+                left: inlinePos.centerX,
+                top: inlinePos.centerY,
                 transform: 'translate(-50%, -50%)',
-                width: Math.max(200, textMetrics.width + 40),
+                width: Math.max(200, inlinePos.width + 40),
               }}
               onChange={(e) => {
                 const val = e.target.value;
@@ -548,31 +781,42 @@ export function PreviewPanel({
             />
           )}
         </div>
+
+        {/* Ultra-Slim Studio Stereo VU Meter */}
+        <div className="vu-meter-strip" title="Stereo Master Audio Level">
+          <div className="vu-bar-track">
+            <div ref={vuLeftRef} className="vu-bar-fill" style={{ height: '0%' }} />
+          </div>
+          <div className="vu-bar-track">
+            <div ref={vuRightRef} className="vu-bar-fill" style={{ height: '0%' }} />
+          </div>
+        </div>
       </div>
 
       {/* Bottom Playback Transport Controls */}
       <div className="preview-transport">
-        {/* Left: Current Timecode + Total Duration */}
         <div className="timecode-group">
           <input
+            ref={timeInputRef}
             className="timecode-box"
-            value={timeInput}
+            defaultValue={formatTimecode(currentTime, sequence.fps)}
             aria-label="Current timecode"
-            onFocus={() => setIsEditingTime(true)}
-            onChange={(e) => setTimeInput(e.target.value)}
+            onFocus={(e) => {
+              setIsEditingTime(true);
+              setTimeDraft(e.target.value);
+            }}
+            onChange={(e) => setTimeDraft(e.target.value)}
             onBlur={() => {
               setIsEditingTime(false);
-              const parsed = parseTimecode(timeInput, sequence.fps);
+              const parsed = parseTimecode(timeDraft, sequence.fps);
               if (parsed !== null) {
                 onSeek(clamp(parsed, 0, Math.max(totalDuration, 35)));
-              } else {
-                setTimeInput(formatTimecode(currentTime, sequence.fps));
+              } else if (timeInputRef.current) {
+                timeInputRef.current.value = formatTimecode(playbackClock.time, sequence.fps);
               }
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                (e.target as HTMLInputElement).blur();
-              }
+              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
             }}
           />
           <span className="timecode-total">
@@ -580,25 +824,24 @@ export function PreviewPanel({
           </span>
         </div>
 
-        {/* Center: Jump / Step / Play-Pause */}
         <div className="transport-controls">
           <button
             className="transport-btn"
             title="Jump to Start (Home)"
-            onClick={() => onSeek(0)}
+            onClick={() => onSeek(sequence.inPoint ?? 0)}
           >
             <SkipBack size={14} />
           </button>
           <button
             className="transport-btn"
             title="Previous Frame (←)"
-            onClick={() => onSeek(Math.max(0, currentTime - frameStep))}
+            onClick={() => onSeek(Math.max(0, playbackClock.time - frameStep))}
           >
             <StepBack size={14} />
           </button>
           <button
             className="transport-btn play-main"
-            title="Play / Pause (Space)"
+            title="Play / Pause (Space · J/K/L Shuttle)"
             onClick={onTogglePlay}
           >
             {isPlaying ? (
@@ -610,20 +853,37 @@ export function PreviewPanel({
           <button
             className="transport-btn"
             title="Next Frame (→)"
-            onClick={() => onSeek(currentTime + frameStep)}
+            onClick={() => onSeek(playbackClock.time + frameStep)}
           >
             <StepForward size={14} />
           </button>
           <button
             className="transport-btn"
             title="Jump to End (End)"
-            onClick={() => onSeek(totalDuration)}
+            onClick={() => onSeek(sequence.outPoint ?? totalDuration)}
           >
             <SkipForward size={14} />
           </button>
+
+          <button
+            className={`transport-btn ${loopRange ? 'active' : ''}`}
+            style={{
+              width: 24,
+              height: 24,
+              marginLeft: 2,
+              color: loopRange ? '#a89bff' : undefined,
+            }}
+            title="Loop Playback / Work Area"
+            onClick={onToggleLoop}
+          >
+            <Repeat size={12.5} />
+          </button>
+
+          {isPlaying && shuttleRate !== 1 && (
+            <span className="shuttle-badge">{shuttleRate}×</span>
+          )}
         </div>
 
-        {/* Right: Aspect Ratio, Quality ("Half"), Fullscreen */}
         <div className="preview-right-controls">
           <div style={{ position: 'relative' }}>
             <button
@@ -635,7 +895,7 @@ export function PreviewPanel({
               <ChevronDown size={11} />
             </button>
             {openMenu === 'aspect' && (
-              <div className="dropdown-menu align-right" style={{ bottom: 'calc(100% + 4px)', top: 'auto', minWidth: 150 }}>
+              <div className="dropdown-menu align-right" style={{ bottom: 'calc(100% + 4px)', top: 'auto', minWidth: 155 }}>
                 <button
                   className="dropdown-item"
                   onClick={() => {
@@ -643,7 +903,7 @@ export function PreviewPanel({
                     setOpenMenu(null);
                   }}
                 >
-                  <span>16:9 Widescreen</span>
+                  <span>16:9 Widescreen 4K</span>
                 </button>
                 <button
                   className="dropdown-item"
@@ -652,7 +912,7 @@ export function PreviewPanel({
                     setOpenMenu(null);
                   }}
                 >
-                  <span>9:16 Vertical</span>
+                  <span>9:16 Vertical Reel</span>
                 </button>
                 <button
                   className="dropdown-item"
@@ -670,15 +930,15 @@ export function PreviewPanel({
           <div style={{ position: 'relative' }}>
             <button
               className="compact-select-btn"
-              title="Preview Playback Quality"
+              title="GPU Preview Resolution"
               onClick={() => setOpenMenu(openMenu === 'quality' ? null : 'quality')}
             >
-              <span>{quality}</span>
+              <span>{quality === '4K Native' ? '4K' : quality}</span>
               <ChevronDown size={11} />
             </button>
             {openMenu === 'quality' && (
-              <div className="dropdown-menu align-right" style={{ bottom: 'calc(100% + 4px)', top: 'auto', minWidth: 112 }}>
-                {(['Full', 'Half', 'Quarter'] as QualityMode[]).map((q) => (
+              <div className="dropdown-menu align-right" style={{ bottom: 'calc(100% + 4px)', top: 'auto', minWidth: 132 }}>
+                {(['4K Native', 'Full', 'Half', 'Quarter'] as QualityMode[]).map((q) => (
                   <button
                     key={q}
                     className="dropdown-item"

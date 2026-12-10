@@ -1706,3 +1706,247 @@ button:disabled {
 .animate-spin {
   animation: spin 1s linear infinite;
 }
+
+/* Vertical Panel Split Resizer */
+.split-handle-v {
+  width: 4px;
+  margin: 0 -2px;
+  cursor: col-resize;
+  position: relative;
+  z-index: 20;
+  border-radius: 2px;
+  transition: background 0.15s;
+  flex-shrink: 0;
+}
+
+.split-handle-v:hover,
+.split-handle-v.dragging {
+  background: var(--accent-violet);
+}
+
+/* WebGPU Telemetry Pill */
+.gpu-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: #202029;
+  border: 1px solid #2d2d39;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.14s, color 0.14s;
+}
+
+.gpu-pill-btn:hover {
+  border-color: var(--accent-violet);
+  color: var(--text-primary);
+}
+
+.gpu-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  box-shadow: 0 0 6px currentColor;
+}
+
+.gpu-stat-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ultra-Slim Stereo VU Audio Meter */
+.vu-meter-strip {
+  position: absolute;
+  right: 8px;
+  top: 16px;
+  bottom: 16px;
+  display: flex;
+  gap: 2px;
+  align-items: stretch;
+  padding: 2px;
+  border-radius: 4px;
+  background: rgba(14, 14, 18, 0.72);
+  border: 1px solid #23232e;
+}
+
+.vu-bar-track {
+  width: 3px;
+  background: #1b1b23;
+  border-radius: 2px;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+}
+
+.vu-bar-fill {
+  width: 100%;
+  background: linear-gradient(to top, #22c55e 0%, #4ade80 65%, #facc15 84%, #ef4444 100%);
+  border-radius: 2px;
+  transition: height 0.05s linear;
+}
+
+.shuttle-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: #141122;
+  background: var(--accent-lavender);
+  padding: 1px 6px;
+  border-radius: 4px;
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 3-Way Color Wheel Disc */
+.color-wheel-disc {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  position: relative;
+  cursor: crosshair;
+  background: radial-gradient(circle, #2a2a34 0%, rgba(42, 42, 52, 0.35) 56%, transparent 100%),
+    conic-gradient(
+      from 90deg,
+      rgba(244, 63, 94, 0.52),
+      rgba(251, 191, 36, 0.45),
+      rgba(74, 222, 128, 0.45),
+      rgba(56, 189, 248, 0.5),
+      rgba(139, 124, 246, 0.52),
+      rgba(244, 63, 94, 0.52)
+    );
+  border: 1px solid #3c3c4c;
+  box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.45);
+}
+
+.color-wheel-puck {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 1.5px solid #16161e;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+/* Keyframe Diamond Controls */
+.kf-diamond-btn {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #5b5b6b;
+  transition: color 0.12s, background 0.12s;
+}
+
+.kf-diamond-btn:hover {
+  color: var(--accent-lavender);
+  background: rgba(139, 124, 246, 0.14);
+}
+
+.kf-diamond-btn.armed {
+  color: #a78bfa;
+}
+
+.kf-diamond-btn.active {
+  color: #facc15;
+}
+
+.clip-kf-marker {
+  position: absolute;
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  background: #facc15;
+  border: 1px solid #1a160c;
+  transform: translateX(-50%) rotate(45deg);
+  z-index: 14;
+  cursor: pointer;
+}
+
+.clip-kf-marker:hover {
+  background: #ffffff;
+  transform: translateX(-50%) rotate(45deg) scale(1.25);
+}
+
+.clip-trans-tag {
+  margin-left: auto;
+  font-size: 8.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(10, 14, 28, 0.45);
+  color: #dbeafe;
+  flex-shrink: 0;
+}
+
+/* Work Area Range & Marquee Box */
+.work-area-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(139, 124, 246, 0.2);
+  border-left: 2px solid var(--accent-violet);
+  border-right: 2px solid var(--accent-violet);
+  pointer-events: none;
+}
+
+.work-area-pill {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(139, 124, 246, 0.18);
+  border: 1px solid rgba(139, 124, 246, 0.4);
+  color: #d6ceff;
+}
+
+.marquee-selection-box {
+  position: absolute;
+  background: rgba(139, 124, 246, 0.16);
+  border: 1px solid rgba(167, 139, 250, 0.85);
+  border-radius: 3px;
+  pointer-events: none;
+  z-index: 26;
+}
+
+.recording-btn {
+  background: rgba(239, 68, 68, 0.22) !important;
+  color: #f87171 !important;
+  box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.65);
+  animation: recPulse 1.1s ease-in-out infinite;
+}
+
+@keyframes recPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+.auto-caption-banner {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, rgba(139, 124, 246, 0.18) 0%, rgba(199, 87, 144, 0.12) 100%);
+  border: 1px solid rgba(139, 124, 246, 0.35);
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.auto-caption-banner:hover {
+  border-color: var(--accent-violet-bright);
+  background: linear-gradient(135deg, rgba(139, 124, 246, 0.26) 0%, rgba(199, 87, 144, 0.18) 100%);
+}

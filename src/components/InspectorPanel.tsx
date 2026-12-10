@@ -7,13 +7,16 @@ import {
   AlignRight,
   ChevronDown,
   ChevronRight,
+  Diamond,
   FlipHorizontal2,
   FlipVertical2,
   ListFilter,
   RotateCcw,
 } from 'lucide-react';
 import {
+  AnimatableProp,
   EffectPresetId,
+  MediaItem,
   Sequence,
   TimelineClip,
   TransitionType,
@@ -26,16 +29,33 @@ import {
   FONT_WEIGHT_OPTIONS,
   TRANSITION_PRESETS,
 } from '../data/initialProject';
+import {
+  evaluateClipEffectIntensity,
+  evaluateClipTransform,
+  evaluateClipVolume,
+  hasKeyframeNear,
+  upsertOrRemoveKeyframe,
+} from '../engine/keyframes';
 import { clamp } from '../utils/timecode';
 import { StudioSelect } from './StudioSelect';
+import { ColorWheelControl, LiveHistogramScope } from './ColorScopePanel';
 
 interface InspectorPanelProps {
   selectedClip: TimelineClip | null;
   sequence: Sequence;
+  mediaMap: Map<string, MediaItem>;
+  currentTime: number;
+  width: number;
   onUpdateClip: (
     clipId: string,
     updater: (clip: TimelineClip) => TimelineClip,
     recordHistory?: boolean
+  ) => void;
+  onToggleKeyframe: (
+    clipId: string,
+    prop: AnimatableProp,
+    globalTime: number,
+    value: number
   ) => void;
   onSetSequenceFormat: (width: number, height: number, fps?: number) => void;
   onAddEffectPreset: (presetId: EffectPresetId) => void;
@@ -66,6 +86,29 @@ function ToggleSwitch({
   );
 }
 
+function KeyframeDiamondBtn({
+  active,
+  hasAny,
+  onClick,
+  label,
+}: {
+  active: boolean;
+  hasAny: boolean;
+  onClick: () => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      className={`kf-diamond-btn ${active ? 'active' : hasAny ? 'armed' : ''}`}
+      title={active ? `Remove ${label} keyframe` : `Add ${label} keyframe at playhead`}
+      onClick={onClick}
+    >
+      <Diamond size={10} fill={active ? 'currentColor' : 'none'} />
+    </button>
+  );
+}
+
 function normalizeHexDisplay(hex: string): string {
   return hex.replace(/^#/, '').toLowerCase();
 }
@@ -73,13 +116,18 @@ function normalizeHexDisplay(hex: string): string {
 export function InspectorPanel({
   selectedClip,
   sequence,
+  mediaMap,
+  currentTime,
+  width,
   onUpdateClip,
+  onToggleKeyframe,
   onSetSequenceFormat,
   onAddEffectPreset,
 }: InspectorPanelProps) {
   const [activeTab, setActiveTab] = useState<InspectorTab>('primary');
   const [typoOpen, setTypoOpen] = useState(true);
   const [extraOpen, setExtraOpen] = useState(true);
+  const [wheelsOpen, setWheelsOpen] = useState(true);
   const [hexDraftColor, setHexDraftColor] = useState('ffffff');
   const [hexDraftBg, setHexDraftBg] = useState('000000');
 
@@ -125,12 +173,16 @@ export function InspectorPanel({
     : selectedClip.type === 'video'
     ? 'Video'
     : selectedClip.type === 'effect'
-    ? 'Effect'
+    ? 'Color'
     : 'Audio';
 
+  const localTime = selectedClip
+    ? clamp(currentTime - selectedClip.startTime, 0, Math.max(0.1, selectedClip.duration))
+    : 0;
+
   return (
-    <aside className="studio-panel inspector-panel">
-      {/* Top Segmented Tabs matching screenshot */}
+    <aside className="studio-panel inspector-panel" style={{ width }}>
+      {/* Top Segmented Tabs */}
       <div className="inspector-header">
         <div className="segmented-tabs">
           <button
@@ -157,7 +209,7 @@ export function InspectorPanel({
         <button
           className="icon-btn"
           style={{ width: 26, height: 26 }}
-          title="Reset Clip Transform"
+          title="Reset Clip Properties"
           disabled={!selectedClip}
           onClick={() => {
             if (!selectedClip) return;
@@ -166,16 +218,19 @@ export function InspectorPanel({
                 ...c,
                 textStyle: { ...DEFAULT_TEXT_STYLE },
                 transform: { x: 0, y: 0.37, scale: 69, rotation: 0, opacity: 100 },
+                keyframes: undefined,
               }));
             } else if (selectedClip.type === 'video') {
               onUpdateClip(selectedClip.id, (c) => ({
                 ...c,
                 transform: { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 },
+                keyframes: undefined,
               }));
             } else if (selectedClip.type === 'effect' && selectedClip.effect) {
               onUpdateClip(selectedClip.id, (c) => ({
                 ...c,
                 effect: createEffectFromPreset(c.effect!.preset),
+                keyframes: undefined,
               }));
             }
           }}
@@ -185,7 +240,7 @@ export function InspectorPanel({
       </div>
 
       <div className="inspector-scroll">
-        {/* NO CLIP SELECTED -> Canvas & Sequence Settings */}
+        {/* NO CLIP SELECTED -> Sequence Settings + Live Scope */}
         {!selectedClip && (
           <div className="inspector-section">
             <div className="inspector-section-toggle">
@@ -223,33 +278,22 @@ export function InspectorPanel({
                   options={[
                     { value: '24', label: '24 fps' },
                     { value: '30', label: '30 fps' },
-                    { value: '60', label: '60 fps' },
+                    { value: '60', label: '60 fps (Ultra Smooth)' },
                   ]}
                   onChange={(val) => onSetSequenceFormat(sequence.width, sequence.height, Number(val))}
                 />
               </div>
             </div>
-            <div
-              style={{
-                marginTop: 8,
-                padding: 10,
-                borderRadius: 8,
-                background: '#141419',
-                border: '1px solid var(--border-panel)',
-                color: 'var(--text-muted)',
-                fontSize: 11,
-                lineHeight: 1.5,
-              }}
-            >
-              Select any clip on the timeline or click a caption directly on the preview monitor to edit its properties.
-            </div>
+
+            <div style={{ height: 1, background: 'var(--border-panel)', margin: '4px 0' }} />
+            <LiveHistogramScope sequence={sequence} currentTime={currentTime} mediaMap={mediaMap} />
           </div>
         )}
 
-        {/* TEXT CLIP — PRIMARY TAB (Exact Typography Layout Matching Screenshot!) */}
+        {/* TEXT CLIP — PRIMARY TAB (Exact Typography Layout Above the Fold) */}
         {selectedClip?.type === 'text' && activeTab === 'primary' && (() => {
           const st = { ...DEFAULT_TEXT_STYLE, ...selectedClip.textStyle };
-          const tr = selectedClip.transform || { x: 0, y: 0.37, scale: 69, rotation: 0, opacity: 100 };
+          const evalTr = evaluateClipTransform(selectedClip, currentTime);
 
           const patchStyle = (patch: Partial<typeof st>, record = true) => {
             onUpdateClip(
@@ -259,10 +303,21 @@ export function InspectorPanel({
             );
           };
 
-          const patchTransform = (patch: Partial<typeof tr>, record = true) => {
+          const patchAnimatedProp = (
+            prop: 'scale' | 'rotation' | 'opacity',
+            val: number,
+            record = false
+          ) => {
             onUpdateClip(
               selectedClip.id,
-              (c) => ({ ...c, transform: { ...tr, ...patch } }),
+              (c) => {
+                const base = c.transform || evalTr;
+                let updated: TimelineClip = { ...c, transform: { ...base, [prop]: val } };
+                if (c.keyframes?.[prop]?.length) {
+                  updated = upsertOrRemoveKeyframe(updated, prop, localTime, val, 'upsert');
+                }
+                return updated;
+              },
               record
             );
           };
@@ -280,7 +335,6 @@ export function InspectorPanel({
 
                 {typoOpen && (
                   <>
-                    {/* Font */}
                     <div className="prop-row">
                       <span className="prop-label">Font</span>
                       <div className="prop-control">
@@ -297,7 +351,6 @@ export function InspectorPanel({
                       </div>
                     </div>
 
-                    {/* Font Weight */}
                     <div className="prop-row">
                       <span className="prop-label">Font Weight</span>
                       <div className="prop-control">
@@ -313,7 +366,6 @@ export function InspectorPanel({
                       </div>
                     </div>
 
-                    {/* Size (%) */}
                     <div className="prop-row">
                       <span
                         className="prop-label scrubbable"
@@ -342,7 +394,6 @@ export function InspectorPanel({
                       </div>
                     </div>
 
-                    {/* Italic */}
                     <div className="prop-row">
                       <span className="prop-label">Italic</span>
                       <ToggleSwitch
@@ -352,7 +403,6 @@ export function InspectorPanel({
                       />
                     </div>
 
-                    {/* Color */}
                     <div className="prop-row">
                       <span className="prop-label">Color</span>
                       <div className="hex-input-group">
@@ -383,7 +433,6 @@ export function InspectorPanel({
                       </div>
                     </div>
 
-                    {/* Opacity */}
                     <div className="prop-row">
                       <span
                         className="prop-label scrubbable"
@@ -411,11 +460,10 @@ export function InspectorPanel({
                       </div>
                     </div>
 
-                    {/* Drop shadow */}
                     <div className="prop-row">
                       <span className="prop-label">
                         Drop shadow
-                        <span className="help-dot" title="Adds soft shadow behind caption text for legibility">
+                        <span className="help-dot" title="Adds soft shadow behind caption text">
                           ?
                         </span>
                       </span>
@@ -426,11 +474,10 @@ export function InspectorPanel({
                       />
                     </div>
 
-                    {/* Background */}
                     <div className="prop-row">
                       <span className="prop-label">
                         Background
-                        <span className="help-dot" title="Renders a rounded background pill behind caption text">
+                        <span className="help-dot" title="Renders a rounded pill behind caption text">
                           ?
                         </span>
                       </span>
@@ -441,7 +488,6 @@ export function InspectorPanel({
                       />
                     </div>
 
-                    {/* Background color */}
                     <div className="prop-row">
                       <span className="prop-label">Background color</span>
                       <div className="hex-input-group">
@@ -475,7 +521,6 @@ export function InspectorPanel({
                 )}
               </div>
 
-              {/* Scrollable secondary Content & Transform section below fold */}
               <div style={{ height: 1, background: 'var(--border-panel)' }} />
 
               <div className="inspector-section">
@@ -483,7 +528,7 @@ export function InspectorPanel({
                   className="inspector-section-toggle"
                   onClick={() => setExtraOpen((v) => !v)}
                 >
-                  <span>Content &amp; Transform</span>
+                  <span>Content &amp; Keyframes</span>
                   {extraOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
                 </button>
 
@@ -534,35 +579,51 @@ export function InspectorPanel({
                     </div>
 
                     <div className="prop-row">
-                      <span className="prop-label">Scale</span>
+                      <span className="prop-label">
+                        <KeyframeDiamondBtn
+                          active={hasKeyframeNear(selectedClip, 'scale', localTime)}
+                          hasAny={Boolean(selectedClip.keyframes?.scale?.length)}
+                          label="Scale"
+                          onClick={() => onToggleKeyframe(selectedClip.id, 'scale', currentTime, evalTr.scale)}
+                        />
+                        Scale
+                      </span>
                       <div className="prop-control">
                         <input
                           type="range"
                           className="studio-range"
                           min={20}
                           max={200}
-                          value={Math.round(tr.scale)}
-                          onChange={(e) => patchTransform({ scale: Number(e.target.value) }, false)}
+                          value={Math.round(evalTr.scale)}
+                          onChange={(e) => patchAnimatedProp('scale', Number(e.target.value))}
                         />
                         <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
-                          {Math.round(tr.scale)}%
+                          {Math.round(evalTr.scale)}%
                         </span>
                       </div>
                     </div>
 
                     <div className="prop-row">
-                      <span className="prop-label">Rotation</span>
+                      <span className="prop-label">
+                        <KeyframeDiamondBtn
+                          active={hasKeyframeNear(selectedClip, 'rotation', localTime)}
+                          hasAny={Boolean(selectedClip.keyframes?.rotation?.length)}
+                          label="Rotation"
+                          onClick={() => onToggleKeyframe(selectedClip.id, 'rotation', currentTime, evalTr.rotation)}
+                        />
+                        Rotation
+                      </span>
                       <div className="prop-control">
                         <input
                           type="range"
                           className="studio-range"
                           min={-180}
                           max={180}
-                          value={Math.round(tr.rotation)}
-                          onChange={(e) => patchTransform({ rotation: Number(e.target.value) }, false)}
+                          value={Math.round(evalTr.rotation)}
+                          onChange={(e) => patchAnimatedProp('rotation', Number(e.target.value))}
                         />
                         <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
-                          {Math.round(tr.rotation)}°
+                          {Math.round(evalTr.rotation)}°
                         </span>
                       </div>
                     </div>
@@ -639,9 +700,11 @@ export function InspectorPanel({
           );
         })()}
 
-        {/* EFFECT CLIP INSPECTOR */}
+        {/* EFFECT / COLOR GRADE CLIP INSPECTOR (3-Way Wheels + Live RGB Scope + WebGPU Shaders!) */}
         {selectedClip?.type === 'effect' && selectedClip.effect && (() => {
           const fx = selectedClip.effect;
+          const evalIntensity = evaluateClipEffectIntensity(selectedClip, currentTime);
+
           const patchFx = (patch: Partial<typeof fx>, record = true) => {
             onUpdateClip(
               selectedClip.id,
@@ -651,12 +714,17 @@ export function InspectorPanel({
           };
 
           const sliders: { key: keyof typeof fx; label: string; min: number; max: number; unit?: string }[] = [
-            { key: 'intensity', label: 'Intensity', min: 0, max: 100, unit: '%' },
+            { key: 'exposure', label: 'Exposure', min: -100, max: 100 },
             { key: 'brightness', label: 'Brightness', min: -100, max: 100 },
             { key: 'contrast', label: 'Contrast', min: -100, max: 100 },
+            { key: 'highlights', label: 'Highlights', min: -100, max: 100 },
+            { key: 'shadows', label: 'Shadows', min: -100, max: 100 },
             { key: 'saturation', label: 'Saturation', min: -100, max: 100 },
-            { key: 'exposure', label: 'Exposure', min: -100, max: 100 },
+            { key: 'vibrance', label: 'Vibrance', min: -100, max: 100 },
             { key: 'temperature', label: 'Temperature', min: -100, max: 100 },
+            { key: 'tint', label: 'Tint', min: -100, max: 100 },
+            { key: 'sharpen', label: 'Sharpen', min: 0, max: 100, unit: '%' },
+            { key: 'chromatic', label: 'Chromatic', min: 0, max: 100, unit: '%' },
             { key: 'vignette', label: 'Vignette', min: 0, max: 100, unit: '%' },
             { key: 'grain', label: 'Film Grain', min: 0, max: 100, unit: '%' },
             { key: 'blur', label: 'Blur', min: 0, max: 16, unit: 'px' },
@@ -665,7 +733,7 @@ export function InspectorPanel({
           return (
             <div className="inspector-section">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span className="inspector-section-toggle">Color &amp; Look</span>
+                <span className="inspector-section-toggle">WebGPU Color Grade</span>
                 <button
                   className="icon-btn"
                   title="Reset to Preset Defaults"
@@ -679,6 +747,9 @@ export function InspectorPanel({
                   <RotateCcw size={13} />
                 </button>
               </div>
+
+              {/* Live RGB / Luma Scope */}
+              <LiveHistogramScope sequence={sequence} currentTime={currentTime} mediaMap={mediaMap} />
 
               <div className="prop-row">
                 <span className="prop-label">Preset</span>
@@ -702,6 +773,78 @@ export function InspectorPanel({
                   />
                 </div>
               </div>
+
+              {/* Keyframable Intensity */}
+              <div className="prop-row">
+                <span className="prop-label">
+                  <KeyframeDiamondBtn
+                    active={hasKeyframeNear(selectedClip, 'effectIntensity', localTime)}
+                    hasAny={Boolean(selectedClip.keyframes?.effectIntensity?.length)}
+                    label="Intensity"
+                    onClick={() =>
+                      onToggleKeyframe(selectedClip.id, 'effectIntensity', currentTime, evalIntensity)
+                    }
+                  />
+                  Intensity
+                </span>
+                <div className="prop-control">
+                  <input
+                    type="range"
+                    className="studio-range"
+                    min={0}
+                    max={100}
+                    value={Math.round(evalIntensity)}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      onUpdateClip(
+                        selectedClip.id,
+                        (c) => {
+                          let updated: TimelineClip = { ...c, effect: { ...c.effect!, intensity: val } };
+                          if (c.keyframes?.effectIntensity?.length) {
+                            updated = upsertOrRemoveKeyframe(updated, 'effectIntensity', localTime, val, 'upsert');
+                          }
+                          return updated;
+                        },
+                        false
+                      );
+                    }}
+                  />
+                  <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
+                    {Math.round(evalIntensity)}%
+                  </span>
+                </div>
+              </div>
+
+              {/* 3-Way Color Wheels (Lift / Gamma / Gain) */}
+              <div style={{ height: 1, background: 'var(--border-panel)', margin: '2px 0' }} />
+              <button
+                className="inspector-section-toggle"
+                onClick={() => setWheelsOpen((v) => !v)}
+              >
+                <span>3-Way Color Wheels</span>
+                {wheelsOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
+              </button>
+              {wheelsOpen && (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, padding: '2px 0 4px' }}>
+                  <ColorWheelControl
+                    label="Lift"
+                    value={fx.lift || [0, 0, 0]}
+                    onChange={(rgb) => patchFx({ lift: rgb }, false)}
+                  />
+                  <ColorWheelControl
+                    label="Gamma"
+                    value={fx.gamma || [0, 0, 0]}
+                    onChange={(rgb) => patchFx({ gamma: rgb }, false)}
+                  />
+                  <ColorWheelControl
+                    label="Gain"
+                    value={fx.gain || [0, 0, 0]}
+                    onChange={(rgb) => patchFx({ gain: rgb }, false)}
+                  />
+                </div>
+              )}
+
+              <div style={{ height: 1, background: 'var(--border-panel)', margin: '2px 0' }} />
 
               {sliders.map((s) => {
                 const val = Number(fx[s.key] ?? 0);
@@ -730,64 +873,110 @@ export function InspectorPanel({
           );
         })()}
 
-        {/* VIDEO CLIP — PRIMARY TAB */}
+        {/* VIDEO CLIP — PRIMARY TAB (With Keyframes!) */}
         {selectedClip?.type === 'video' && activeTab === 'primary' && (() => {
-          const tr = selectedClip.transform || { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 };
-          const patchTr = (patch: Partial<typeof tr>, record = true) => {
-            onUpdateClip(selectedClip.id, (c) => ({ ...c, transform: { ...tr, ...patch } }), record);
+          const evalTr = evaluateClipTransform(selectedClip, currentTime);
+
+          const patchAnimated = (
+            prop: 'scale' | 'rotation' | 'opacity',
+            val: number
+          ) => {
+            onUpdateClip(
+              selectedClip.id,
+              (c) => {
+                const base = c.transform || evalTr;
+                let updated: TimelineClip = { ...c, transform: { ...base, [prop]: val } };
+                if (c.keyframes?.[prop]?.length) {
+                  updated = upsertOrRemoveKeyframe(updated, prop, localTime, val, 'upsert');
+                }
+                return updated;
+              },
+              false
+            );
+          };
+
+          const patchTr = (patch: Partial<typeof evalTr>) => {
+            onUpdateClip(selectedClip.id, (c) => ({
+              ...c,
+              transform: { ...(c.transform || evalTr), ...patch },
+            }));
           };
 
           return (
             <div className="inspector-section">
-              <div className="inspector-section-toggle">Transform</div>
+              <div className="inspector-section-toggle">Transform &amp; Keyframes</div>
 
               <div className="prop-row">
-                <span className="prop-label">Scale</span>
+                <span className="prop-label">
+                  <KeyframeDiamondBtn
+                    active={hasKeyframeNear(selectedClip, 'scale', localTime)}
+                    hasAny={Boolean(selectedClip.keyframes?.scale?.length)}
+                    label="Scale"
+                    onClick={() => onToggleKeyframe(selectedClip.id, 'scale', currentTime, evalTr.scale)}
+                  />
+                  Scale
+                </span>
                 <div className="prop-control">
                   <input
                     type="range"
                     className="studio-range"
                     min={10}
                     max={250}
-                    value={Math.round(tr.scale)}
-                    onChange={(e) => patchTr({ scale: Number(e.target.value) }, false)}
+                    value={Math.round(evalTr.scale)}
+                    onChange={(e) => patchAnimated('scale', Number(e.target.value))}
                   />
                   <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>
-                    {Math.round(tr.scale)}%
+                    {Math.round(evalTr.scale)}%
                   </span>
                 </div>
               </div>
 
               <div className="prop-row">
-                <span className="prop-label">Rotation</span>
+                <span className="prop-label">
+                  <KeyframeDiamondBtn
+                    active={hasKeyframeNear(selectedClip, 'rotation', localTime)}
+                    hasAny={Boolean(selectedClip.keyframes?.rotation?.length)}
+                    label="Rotation"
+                    onClick={() => onToggleKeyframe(selectedClip.id, 'rotation', currentTime, evalTr.rotation)}
+                  />
+                  Rotation
+                </span>
                 <div className="prop-control">
                   <input
                     type="range"
                     className="studio-range"
                     min={-180}
                     max={180}
-                    value={Math.round(tr.rotation)}
-                    onChange={(e) => patchTr({ rotation: Number(e.target.value) }, false)}
+                    value={Math.round(evalTr.rotation)}
+                    onChange={(e) => patchAnimated('rotation', Number(e.target.value))}
                   />
                   <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>
-                    {Math.round(tr.rotation)}°
+                    {Math.round(evalTr.rotation)}°
                   </span>
                 </div>
               </div>
 
               <div className="prop-row">
-                <span className="prop-label">Opacity</span>
+                <span className="prop-label">
+                  <KeyframeDiamondBtn
+                    active={hasKeyframeNear(selectedClip, 'opacity', localTime)}
+                    hasAny={Boolean(selectedClip.keyframes?.opacity?.length)}
+                    label="Opacity"
+                    onClick={() => onToggleKeyframe(selectedClip.id, 'opacity', currentTime, evalTr.opacity)}
+                  />
+                  Opacity
+                </span>
                 <div className="prop-control">
                   <input
                     type="range"
                     className="studio-range"
                     min={0}
                     max={100}
-                    value={Math.round(tr.opacity)}
-                    onChange={(e) => patchTr({ opacity: Number(e.target.value) }, false)}
+                    value={Math.round(evalTr.opacity)}
+                    onChange={(e) => patchAnimated('opacity', Number(e.target.value))}
                   />
                   <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>
-                    {Math.round(tr.opacity)}%
+                    {Math.round(evalTr.opacity)}%
                   </span>
                 </div>
               </div>
@@ -796,16 +985,16 @@ export function InspectorPanel({
                 <span className="prop-label">Flip</span>
                 <div style={{ display: 'flex', gap: 5 }}>
                   <button
-                    className={`tool-btn ${tr.flipH ? 'active' : ''}`}
+                    className={`tool-btn ${evalTr.flipH ? 'active' : ''}`}
                     title="Flip Horizontal"
-                    onClick={() => patchTr({ flipH: !tr.flipH })}
+                    onClick={() => patchTr({ flipH: !evalTr.flipH })}
                   >
                     <FlipHorizontal2 size={14} />
                   </button>
                   <button
-                    className={`tool-btn ${tr.flipV ? 'active' : ''}`}
+                    className={`tool-btn ${evalTr.flipV ? 'active' : ''}`}
                     title="Flip Vertical"
-                    onClick={() => patchTr({ flipV: !tr.flipV })}
+                    onClick={() => patchTr({ flipV: !evalTr.flipV })}
                   >
                     <FlipVertical2 size={14} />
                   </button>
@@ -813,7 +1002,7 @@ export function InspectorPanel({
               </div>
 
               <div style={{ height: 1, background: 'var(--border-panel)', margin: '4px 0' }} />
-              <div className="inspector-section-toggle">Transitions</div>
+              <div className="inspector-section-toggle">GPU Transitions</div>
 
               <div className="prop-row">
                 <span className="prop-label">Intro</span>
@@ -863,10 +1052,8 @@ export function InspectorPanel({
         {/* VIDEO CLIP — EFFECTS TAB */}
         {selectedClip?.type === 'video' && activeTab === 'effects' && (
           <div className="inspector-section">
-            <div className="inspector-section-toggle">Quick Look Layers</div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              Add a non-destructive adjustment clip onto the Effects track:
-            </div>
+            <LiveHistogramScope sequence={sequence} currentTime={currentTime} mediaMap={mediaMap} />
+            <div className="inspector-section-toggle">Quick WebGPU Look Layers</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
               {(['vivid', 'cinematic', 'noir', 'warm', 'cool', 'vhs'] as EffectPresetId[]).map(
                 (pid) => (
@@ -886,7 +1073,7 @@ export function InspectorPanel({
           </div>
         )}
 
-        {/* AUDIO INSPECTOR (for Audio clips or Video Audio tab) */}
+        {/* AUDIO INSPECTOR */}
         {(selectedClip?.type === 'audio' ||
           (selectedClip?.type === 'video' && activeTab === 'audio')) && (() => {
           const aud = selectedClip.audio || {
@@ -897,6 +1084,8 @@ export function InspectorPanel({
             speed: 1,
             noiseReduction: false,
           };
+          const evalVol = evaluateClipVolume(selectedClip, currentTime);
+
           const patchAud = (patch: Partial<typeof aud>, record = true) => {
             onUpdateClip(
               selectedClip.id,
@@ -910,18 +1099,39 @@ export function InspectorPanel({
               <div className="inspector-section-toggle">Audio Mix</div>
 
               <div className="prop-row">
-                <span className="prop-label">Volume</span>
+                <span className="prop-label">
+                  <KeyframeDiamondBtn
+                    active={hasKeyframeNear(selectedClip, 'volume', localTime)}
+                    hasAny={Boolean(selectedClip.keyframes?.volume?.length)}
+                    label="Volume"
+                    onClick={() => onToggleKeyframe(selectedClip.id, 'volume', currentTime, evalVol)}
+                  />
+                  Volume
+                </span>
                 <div className="prop-control">
                   <input
                     type="range"
                     className="studio-range"
                     min={0}
                     max={200}
-                    value={aud.volume}
-                    onChange={(e) => patchAud({ volume: Number(e.target.value) }, false)}
+                    value={Math.round(evalVol)}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      onUpdateClip(
+                        selectedClip.id,
+                        (c) => {
+                          let updated: TimelineClip = { ...c, audio: { ...aud, volume: val } };
+                          if (c.keyframes?.volume?.length) {
+                            updated = upsertOrRemoveKeyframe(updated, 'volume', localTime, val, 'upsert');
+                          }
+                          return updated;
+                        },
+                        false
+                      );
+                    }}
                   />
                   <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>
-                    {aud.volume}%
+                    {Math.round(evalVol)}%
                   </span>
                 </div>
               </div>

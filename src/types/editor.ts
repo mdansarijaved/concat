@@ -27,6 +27,38 @@ export type EffectPresetId =
   | 'pastel'
   | 'golden-hour';
 
+export type EasingType = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'spring';
+
+export type AnimatableProp =
+  | 'x'
+  | 'y'
+  | 'scale'
+  | 'rotation'
+  | 'opacity'
+  | 'effectIntensity'
+  | 'volume';
+
+export interface Keyframe {
+  id: string;
+  time: number; // seconds relative to clip.startTime
+  value: number;
+  easing: EasingType;
+}
+
+export type ClipKeyframes = Partial<Record<AnimatableProp, Keyframe[]>>;
+
+export type RenderBackend = 'webgpu' | 'canvas2d';
+
+export interface EngineStats {
+  backend: RenderBackend;
+  adapterName: string;
+  fps: number;
+  frameTimeMs: number;
+  gpuWidth: number;
+  gpuHeight: number;
+  droppedFrames: number;
+}
+
 export interface MediaItem {
   id: string;
   name: string;
@@ -77,11 +109,20 @@ export interface EffectProps {
   brightness: number; // -100..100
   contrast: number; // -100..100
   saturation: number; // -100..100
+  vibrance?: number; // -100..100
   exposure: number; // -100..100
   temperature: number; // -100..100
+  tint?: number; // -100..100
+  highlights?: number; // -100..100
+  shadows?: number; // -100..100
+  sharpen?: number; // 0..100
+  chromatic?: number; // 0..100
   blur: number; // 0..20
   vignette: number; // 0..100
   grain: number; // 0..100
+  lift?: [number, number, number]; // -0.5..0.5 RGB
+  gamma?: [number, number, number]; // -0.5..0.5 RGB
+  gain?: [number, number, number]; // -0.5..0.5 RGB
 }
 
 export interface AudioProps {
@@ -116,6 +157,7 @@ export interface TimelineClip {
   audio?: AudioProps;
   transitionIn?: ClipTransition;
   transitionOut?: ClipTransition;
+  keyframes?: ClipKeyframes;
 }
 
 export interface Track {
@@ -127,6 +169,13 @@ export interface Track {
   muted: boolean;
 }
 
+export interface SequenceMarker {
+  id: string;
+  time: number;
+  label: string;
+  color: string;
+}
+
 export interface Sequence {
   id: string;
   name: string;
@@ -135,6 +184,9 @@ export interface Sequence {
   height: number;
   tracks: Track[];
   clips: TimelineClip[];
+  inPoint?: number | null;
+  outPoint?: number | null;
+  markers?: SequenceMarker[];
 }
 
 export interface EditorState {

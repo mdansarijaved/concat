@@ -37,6 +37,7 @@ interface TopBarProps {
   onZoomOut: () => void;
   onFitTimeline: () => void;
   onChangeFps: (fps: number) => void;
+  onOpenCommandPalette: () => void;
 }
 
 type OpenMenu = 'file' | 'edit' | 'view' | 'layout' | 'settings' | null;
@@ -70,6 +71,7 @@ export function TopBar({
   onZoomOut,
   onFitTimeline,
   onChangeFps,
+  onOpenCommandPalette,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -290,6 +292,17 @@ export function TopBar({
                 >
                   <span>Magnetic Snapping</span>
                   {snapping && <Check size={13} color="#a89bff" />}
+                </button>
+                <div className="dropdown-divider" />
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenCommandPalette();
+                  }}
+                >
+                  <span>Command Palette…</span>
+                  <span className="dropdown-shortcut">⌘K</span>
                 </button>
               </div>
             )}

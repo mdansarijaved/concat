@@ -12,6 +12,7 @@ import {
   Plus,
   Sliders,
   Sparkles,
+  Subtitles,
   Type,
   Upload,
   Volume2,
@@ -35,11 +36,13 @@ import { formatShortDuration } from '../utils/timecode';
 interface LeftLibraryPanelProps {
   mediaLibrary: MediaItem[];
   collapsed: boolean;
+  width: number;
   onToggleCollapse: () => void;
   onImportFiles: (files: FileList | File[]) => void;
   onTriggerFilePicker: () => void;
   onAddMediaToTimeline: (media: MediaItem) => void;
   onAddTextPreset: (presetId: string) => void;
+  onAutoCaptions: () => void;
   onAddEffectPreset: (presetId: EffectPresetId) => void;
   onApplyTransition: (type: TransitionType, duration: number) => void;
   onLoadTemplate: (templateId: 'creator' | 'montage' | 'vertical' | 'minimal') => void;
@@ -59,11 +62,13 @@ type SortMode = 'recent' | 'name' | 'duration';
 export function LeftLibraryPanel({
   mediaLibrary,
   collapsed,
+  width,
   onToggleCollapse,
   onImportFiles,
   onTriggerFilePicker,
   onAddMediaToTimeline,
   onAddTextPreset,
+  onAutoCaptions,
   onAddEffectPreset,
   onApplyTransition,
   onLoadTemplate,
@@ -151,7 +156,7 @@ export function LeftLibraryPanel({
   }
 
   return (
-    <aside className="studio-panel left-panel">
+    <aside className="studio-panel left-panel" style={{ width }}>
       {/* Top 6 Category Tabs */}
       <div className="left-tabs-header">
         <div className="left-tabs-group">
@@ -390,10 +395,27 @@ export function LeftLibraryPanel({
         </div>
       )}
 
-      {/* TAB 2: TEXT PRESETS */}
+      {/* TAB 2: TEXT PRESETS + AUTO CAPTIONS */}
       {activeTab === 'text' && (
-        <div className="preset-grid-2">
-          {TEXT_PRESETS.map((preset) => (
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflowY: 'auto' }}>
+          <div style={{ padding: '10px 10px 0 10px' }}>
+            <button
+              className="auto-caption-banner"
+              onClick={onAutoCaptions}
+            >
+              <Subtitles size={14} color="#c4b5fd" />
+              <div style={{ textAlign: 'left', flex: 1 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: '#ffffff' }}>
+                  Auto-Generate Captions
+                </div>
+                <div style={{ fontSize: 10, color: 'var(--text-secondary)' }}>
+                  Sync timed Hanken Grotesk captions to audio tracks
+                </div>
+              </div>
+            </button>
+          </div>
+          <div className="preset-grid-2">
+            {TEXT_PRESETS.map((preset) => (
             <button
               key={preset.id}
               className="preset-card"
@@ -434,6 +456,7 @@ export function LeftLibraryPanel({
               </div>
             </button>
           ))}
+          </div>
         </div>
       )}
 

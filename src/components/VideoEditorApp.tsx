@@ -2,9 +2,15 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEditorStore } from '../hooks/useEditorStore';
+import { playbackClock } from '../engine/playbackClock';
 import { DragPayload, EffectPresetId, MediaItem, TransitionType } from '../types/editor';
 import { audioEngine } from '../utils/audioEngine';
 import { importMediaFile, mediaCache } from '../utils/mediaLoader';
+import {
+  clearSavedProject,
+  loadProjectFromStorage,
+  saveProjectToStorage,
+} from '../utils/projectStorage';
 import { clamp, getSequenceDuration } from '../utils/timecode';
 import { TopBar } from './TopBar';
 import { LeftLibraryPanel } from './LeftLibraryPanel';
@@ -12,6 +18,7 @@ import { PreviewPanel } from './PreviewPanel';
 import { InspectorPanel } from './InspectorPanel';
 import { TimelinePanel } from './TimelinePanel';
 import { ExportModal } from './ExportModal';
+import { CommandPalette, PaletteAction } from './CommandPalette';
 
 export function VideoEditorApp() {
   const store = useEditorStore();
@@ -25,27 +32,34 @@ export function VideoEditorApp() {
     canRedo,
   } = store;
 
-  // Starts at 00:00:10:03 (10.1s at 30fps) matching the reference screenshot
+  // Coarse UI time synced from playbackClock (zero 60fps React re-renders during playback!)
   const [currentTime, setCurrentTime] = useState(10.1);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [zoom, setZoom] = useState(31); // ~00:00:00 to 00:00:35 across desktop width
+  const [shuttleRate, setShuttleRate] = useState(1);
+  const [loopRange, setLoopRange] = useState(false);
+
+  const [zoom, setZoom] = useState(31);
   const [snapping, setSnapping] = useState(true);
   const [safeGuides, setSafeGuides] = useState(false);
   const [masterMuted, setMasterMuted] = useState(false);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [showInspector, setShowInspector] = useState(true);
+
+  const [leftWidth, setLeftWidth] = useState(368);
+  const [rightWidth, setRightWidth] = useState(306);
   const [timelineHeight, setTimelineHeight] = useState(318);
-  const [draggingSplit, setDraggingSplit] = useState(false);
+  const [draggingSplit, setDraggingSplit] = useState<'h' | 'left' | 'right' | null>(null);
+
   const [exportOpen, setExportOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const seqTimeMapRef = useRef<Record<string, number>>({ 'seq-core': 10.1, 'seq-timeline-3': 1.2 });
-  const playTimeRef = useRef(currentTime);
-  const isPlayingRef = useRef(isPlaying);
-  playTimeRef.current = currentTime;
-  isPlayingRef.current = isPlaying;
+  const voiceRecorderRef = useRef<{ recorder: MediaRecorder; stream: MediaStream } | null>(null);
+  const hydratedRef = useRef(false);
 
   const totalDuration = useMemo(
     () => getSequenceDuration(activeSequence.clips),
@@ -58,74 +72,91 @@ export function VideoEditorApp() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
   }, []);
 
+  // Hydrate persisted project once on mount (while keeping default ProjectOne clean on first load)
+  useEffect(() => {
+    const saved = loadProjectFromStorage();
+    if (saved) {
+      store.hydrateState(saved);
+    }
+    hydratedRef.current = true;
+    playbackClock.seek(10.1, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Debounced auto-save to localStorage whenever project state mutates
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    const id = window.setTimeout(() => {
+      saveProjectToStorage(state);
+    }, 600);
+    return () => window.clearTimeout(id);
+  }, [state]);
+
   // Preload built-in media thumbnails & frames
   useEffect(() => {
     mediaCache.preloadLibrary(state.mediaLibrary);
   }, [state.mediaLibrary]);
 
-  // Sync master mute with audio engine
+  // Keep playbackClock bounds in sync with sequence duration & work area
+  useEffect(() => {
+    playbackClock.setBounds(
+      totalDuration,
+      activeSequence.inPoint ?? null,
+      activeSequence.outPoint ?? null,
+      loopRange
+    );
+  }, [totalDuration, activeSequence.inPoint, activeSequence.outPoint, loopRange]);
+
+  // Subscribe coarse React UI state & Web Audio demo envelope to playbackClock
+  useEffect(() => {
+    const unsubUI = playbackClock.subscribeUI((t, playing, rate) => {
+      setCurrentTime(t);
+      setIsPlaying(playing);
+      setShuttleRate(rate);
+    });
+    const unsubAudio = playbackClock.subscribeFrame((t, playing) => {
+      if (playing) {
+        audioEngine.updateDemoEnvelope(activeSequence, t, mediaMap);
+      }
+    });
+    return () => {
+      unsubUI();
+      unsubAudio();
+    };
+  }, [activeSequence, mediaMap]);
+
+  // Start / stop real Web Audio tracks when playback or shuttle changes
+  useEffect(() => {
+    if (isPlaying) {
+      audioEngine.startPlayback(activeSequence, playbackClock.time, mediaMap, shuttleRate);
+    } else {
+      audioEngine.stopAll();
+    }
+    return () => {
+      if (!playbackClock.isPlaying) {
+        audioEngine.stopAll();
+      }
+    };
+  }, [isPlaying, shuttleRate, activeSequence, mediaMap]);
+
   useEffect(() => {
     audioEngine.setMasterMuted(masterMuted);
   }, [masterMuted]);
 
-  // Real-time 60fps playback loop
-  useEffect(() => {
-    if (!isPlaying) {
-      audioEngine.stopAll();
-      return;
-    }
-
-    audioEngine.startPlayback(activeSequence, playTimeRef.current, mediaMap);
-    let rafId = 0;
-    let lastTs = performance.now();
-
-    const loop = (now: number) => {
-      const dt = Math.min(0.1, (now - lastTs) / 1000);
-      lastTs = now;
-      const next = playTimeRef.current + dt;
-
-      if (next >= totalDuration) {
-        playTimeRef.current = 0;
-        setCurrentTime(0);
-        setIsPlaying(false);
-        audioEngine.stopAll();
-        return;
-      }
-
-      playTimeRef.current = next;
-      setCurrentTime(next);
-      audioEngine.updateDemoEnvelope(activeSequence, next, mediaMap);
-      rafId = requestAnimationFrame(loop);
-    };
-
-    rafId = requestAnimationFrame(loop);
-    return () => {
-      cancelAnimationFrame(rafId);
-      audioEngine.stopAll();
-    };
-  }, [isPlaying, activeSequence, mediaMap, totalDuration]);
-
   const handleSeek = useCallback(
     (time: number) => {
-      const clamped = Math.max(0, time);
-      playTimeRef.current = clamped;
-      setCurrentTime(clamped);
-      if (isPlayingRef.current) {
-        audioEngine.startPlayback(activeSequence, clamped, mediaMap);
+      const safe = Math.max(0, time);
+      playbackClock.seek(safe, true);
+      if (playbackClock.isPlaying) {
+        audioEngine.startPlayback(activeSequence, safe, mediaMap, playbackClock.shuttleRate);
       }
     },
     [activeSequence, mediaMap]
   );
 
   const handleTogglePlay = useCallback(() => {
-    setIsPlaying((prev) => {
-      if (!prev && playTimeRef.current >= totalDuration - 0.05) {
-        playTimeRef.current = 0;
-        setCurrentTime(0);
-      }
-      return !prev;
-    });
-  }, [totalDuration]);
+    playbackClock.togglePlay();
+  }, []);
 
   // Import real local video / audio / image files
   const handleImportFiles = useCallback(
@@ -144,6 +175,50 @@ export function VideoEditorApp() {
     [showToast, store]
   );
 
+  // Real Browser Microphone Voiceover Recording
+  const handleToggleVoiceRecord = useCallback(async () => {
+    if (isRecordingVoice && voiceRecorderRef.current) {
+      voiceRecorderRef.current.recorder.stop();
+      return;
+    }
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        showToast('Microphone API unavailable in this browser');
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      const chunks: BlobPart[] = [];
+      const recStart = playbackClock.time;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        voiceRecorderRef.current = null;
+        setIsRecordingVoice(false);
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        const file = new File([blob], `voiceover_${Date.now().toString().slice(-4)}.webm`, {
+          type: blob.type,
+        });
+        const item = await importMediaFile(file);
+        store.addMediaItems([item]);
+        store.addMediaToTimeline(item, recStart);
+        showToast(`Recorded voiceover (${item.duration.toFixed(1)}s)`);
+      };
+
+      voiceRecorderRef.current = { recorder, stream };
+      recorder.start();
+      setIsRecordingVoice(true);
+      showToast('Recording microphone voiceover… click Mic again to stop');
+    } catch {
+      showToast('Microphone permission denied or unavailable');
+    }
+  }, [isRecordingVoice, showToast, store]);
+
   const handleDropLibraryItem = useCallback(
     (payload: DragPayload, dropTime: number, trackId?: string) => {
       if (payload.source === 'media') {
@@ -157,7 +232,7 @@ export function VideoEditorApp() {
         showToast('Added text layer');
       } else if (payload.source === 'effect-preset' || payload.source === 'filter-preset') {
         store.addEffectPresetToTimeline(payload.id as EffectPresetId, dropTime, trackId);
-        showToast('Added look layer');
+        showToast('Added WebGPU look layer');
       }
     },
     [mediaMap, showToast, store]
@@ -165,13 +240,11 @@ export function VideoEditorApp() {
 
   const handleApplyTransition = useCallback(
     (type: TransitionType, duration: number) => {
+      const t = playbackClock.time;
       const targetVideo =
         (selectedClip?.type === 'video' ? selectedClip : null) ||
         activeSequence.clips.find(
-          (c) =>
-            c.type === 'video' &&
-            currentTime >= c.startTime &&
-            currentTime <= c.startTime + c.duration
+          (c) => c.type === 'video' && t >= c.startTime && t <= c.startTime + c.duration
         ) ||
         activeSequence.clips.find((c) => c.type === 'video');
 
@@ -181,9 +254,9 @@ export function VideoEditorApp() {
       }
       store.applyTransitionToClip(targetVideo.id, type, duration);
       store.selectClips([targetVideo.id]);
-      showToast(`Applied transition to ${targetVideo.name}`);
+      showToast(`Applied GPU transition to ${targetVideo.name}`);
     },
-    [activeSequence.clips, currentTime, selectedClip, showToast, store]
+    [activeSequence.clips, selectedClip, showToast, store]
   );
 
   const handleFitTimeline = useCallback(() => {
@@ -191,9 +264,174 @@ export function VideoEditorApp() {
     setZoom(targetZoom);
   }, [totalDuration]);
 
-  // Global Studio Keyboard Shortcuts
+  // Command Palette Action Registry
+  const paletteActions = useMemo<PaletteAction[]>(
+    () => [
+      {
+        id: 'play',
+        category: 'Playback',
+        label: isPlaying ? 'Pause Playback' : 'Play Sequence (60fps)',
+        shortcut: 'Space',
+        run: handleTogglePlay,
+      },
+      {
+        id: 'export',
+        category: 'Render',
+        label: 'Export 4K 60fps Master Video…',
+        shortcut: '⌘E',
+        run: () => {
+          playbackClock.pause();
+          setExportOpen(true);
+        },
+      },
+      {
+        id: 'import',
+        category: 'Media',
+        label: 'Import Local Video / Audio / Images…',
+        shortcut: '⌘I',
+        run: () => fileInputRef.current?.click(),
+      },
+      {
+        id: 'autocap',
+        category: 'Captions',
+        label: 'Auto-Generate Timed Captions',
+        run: () => {
+          store.generateAutoCaptions();
+          showToast('Generated synced captions');
+        },
+      },
+      {
+        id: 'voiceover',
+        category: 'Audio',
+        label: isRecordingVoice ? 'Stop Voiceover Recording' : 'Record Microphone Voiceover',
+        run: handleToggleVoiceRecord,
+      },
+      {
+        id: 'split',
+        category: 'Edit',
+        label: 'Split Clip at Playhead',
+        shortcut: '⌘B',
+        run: () => {
+          store.splitAtTime(playbackClock.time);
+          showToast('Split clip at playhead');
+        },
+      },
+      {
+        id: 'ripple-del',
+        category: 'Edit',
+        label: 'Ripple Delete Selected Clip (Close Gap)',
+        shortcut: '⇧⌫',
+        run: () => store.deleteClips(state.selectedClipIds, true),
+      },
+      {
+        id: 'set-in',
+        category: 'Range',
+        label: 'Set Work Area In Point',
+        shortcut: 'I',
+        run: () => {
+          store.setWorkArea(playbackClock.time, activeSequence.outPoint ?? totalDuration);
+          showToast('Set Work Area In');
+        },
+      },
+      {
+        id: 'set-out',
+        category: 'Range',
+        label: 'Set Work Area Out Point',
+        shortcut: 'O',
+        run: () => {
+          store.setWorkArea(activeSequence.inPoint ?? 0, playbackClock.time);
+          showToast('Set Work Area Out');
+        },
+      },
+      {
+        id: 'marker',
+        category: 'Timeline',
+        label: 'Add Timeline Marker at Playhead',
+        shortcut: 'M',
+        run: () => {
+          store.addMarker(playbackClock.time);
+          showToast('Added marker');
+        },
+      },
+      {
+        id: 'fmt-4k60',
+        category: 'Format',
+        label: 'Switch Sequence to 4K UHD · 60 fps (16:9)',
+        run: () => {
+          store.setSequenceFormat(3840, 2160, 60);
+          showToast('Switched to 4K 60fps');
+        },
+      },
+      {
+        id: 'fmt-916',
+        category: 'Format',
+        label: 'Switch Sequence to Vertical Reel · 60 fps (9:16)',
+        run: () => {
+          store.setSequenceFormat(1080, 1920, 60);
+          showToast('Switched to 9:16 Vertical 60fps');
+        },
+      },
+      {
+        id: 'fx-cinematic',
+        category: 'WebGPU FX',
+        label: 'Add Cinematic Color Grade Layer',
+        run: () => store.addEffectPresetToTimeline('cinematic', playbackClock.time),
+      },
+      {
+        id: 'fx-vhs',
+        category: 'WebGPU FX',
+        label: 'Add VHS Retro Shader Layer',
+        run: () => store.addEffectPresetToTimeline('vhs', playbackClock.time),
+      },
+      {
+        id: 'fx-noir',
+        category: 'WebGPU FX',
+        label: 'Add B&W Noir Look Layer',
+        run: () => store.addEffectPresetToTimeline('noir', playbackClock.time),
+      },
+      {
+        id: 'guides',
+        category: 'View',
+        label: 'Toggle Title Safe Guides',
+        run: () => setSafeGuides((v) => !v),
+      },
+      {
+        id: 'reset',
+        category: 'Project',
+        label: 'Reset to Fresh ProjectOne Demo',
+        run: () => {
+          clearSavedProject();
+          store.resetProject();
+          playbackClock.pause();
+          playbackClock.seek(10.1, true);
+          showToast('Restored ProjectOne demo');
+        },
+      },
+    ],
+    [
+      activeSequence.inPoint,
+      activeSequence.outPoint,
+      handleTogglePlay,
+      handleToggleVoiceRecord,
+      isPlaying,
+      isRecordingVoice,
+      showToast,
+      state.selectedClipIds,
+      store,
+      totalDuration,
+    ]
+  );
+
+  // Global Pro NLE Keyboard Shortcuts (Space, J/K/L Shuttle, I/O Range, M Marker, ⌘K Palette, ⇧⌫ Ripple)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const meta = e.metaKey || e.ctrlKey;
+      if (meta && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+
       const target = e.target as HTMLElement | null;
       const isInput =
         target &&
@@ -201,53 +439,80 @@ export function VideoEditorApp() {
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable);
-
       if (isInput) return;
 
-      const meta = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
 
       if (e.code === 'Space') {
         e.preventDefault();
         handleTogglePlay();
-      } else if (meta && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      } else if (key === 'j' && !meta) {
+        e.preventDefault();
+        playbackClock.shuttleReverse();
+      } else if (key === 'k' && !meta) {
+        e.preventDefault();
+        playbackClock.pause();
+      } else if (key === 'l' && !meta) {
+        e.preventDefault();
+        playbackClock.shuttleForward();
+      } else if (key === 'i' && !meta) {
+        e.preventDefault();
+        store.setWorkArea(playbackClock.time, activeSequence.outPoint ?? totalDuration);
+        showToast('Work Area In set');
+      } else if (key === 'o' && !meta) {
+        e.preventDefault();
+        store.setWorkArea(activeSequence.inPoint ?? 0, playbackClock.time);
+        showToast('Work Area Out set');
+      } else if (key === 'm' && !meta) {
+        e.preventDefault();
+        store.addMarker(playbackClock.time);
+        showToast('Marker added');
+      } else if (key === 'n' && !meta) {
+        e.preventDefault();
+        setSnapping((v) => !v);
+      } else if (meta && key === 'z' && !e.shiftKey) {
         e.preventDefault();
         store.undo();
-      } else if (meta && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+      } else if (meta && (key === 'y' || (key === 'z' && e.shiftKey))) {
         e.preventDefault();
         store.redo();
-      } else if (meta && e.key.toLowerCase() === 'b') {
+      } else if (meta && key === 'b') {
         e.preventDefault();
-        store.splitAtTime(playTimeRef.current);
+        store.splitAtTime(playbackClock.time);
         showToast('Split clip at playhead');
-      } else if (meta && e.key.toLowerCase() === 'd') {
+      } else if (meta && key === 'd') {
         e.preventDefault();
         if (state.selectedClipIds.length > 0) {
           store.duplicateClips(state.selectedClipIds);
           showToast('Duplicated clip');
         }
-      } else if (meta && e.key.toLowerCase() === 'e') {
+      } else if (meta && key === 'e') {
         e.preventDefault();
+        playbackClock.pause();
         setExportOpen(true);
-      } else if (meta && e.key.toLowerCase() === 'i') {
+      } else if (meta && key === 'i') {
         e.preventDefault();
         fileInputRef.current?.click();
       } else if (e.key === 'Backspace' || e.key === 'Delete') {
         if (state.selectedClipIds.length > 0) {
           e.preventDefault();
-          store.deleteClips(state.selectedClipIds);
+          store.deleteClips(state.selectedClipIds, e.shiftKey);
+          if (e.shiftKey) showToast('Ripple deleted clip');
         }
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        handleSeek(Math.max(0, playTimeRef.current - 1 / activeSequence.fps));
+        const mult = e.shiftKey ? 10 : 1;
+        handleSeek(Math.max(0, playbackClock.time - mult / activeSequence.fps));
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        handleSeek(playTimeRef.current + 1 / activeSequence.fps);
+        const mult = e.shiftKey ? 10 : 1;
+        handleSeek(playbackClock.time + mult / activeSequence.fps);
       } else if (e.key === 'Home') {
         e.preventDefault();
-        handleSeek(0);
+        handleSeek(activeSequence.inPoint ?? 0);
       } else if (e.key === 'End') {
         e.preventDefault();
-        handleSeek(totalDuration);
+        handleSeek(activeSequence.outPoint ?? totalDuration);
       } else if (e.key === '=' || e.key === '+') {
         e.preventDefault();
         setZoom((z) => clamp(z * 1.2, 12, 160));
@@ -261,6 +526,8 @@ export function VideoEditorApp() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeSequence.fps,
+    activeSequence.inPoint,
+    activeSequence.outPoint,
     handleSeek,
     handleTogglePlay,
     showToast,
@@ -269,19 +536,51 @@ export function VideoEditorApp() {
     totalDuration,
   ]);
 
-  // Vertical splitter drag between upper workspace and timeline
+  // Resizers (Bottom timeline height, Left library width, Right inspector width)
   const startVerticalResize = (e: React.MouseEvent) => {
     e.preventDefault();
-    setDraggingSplit(true);
+    setDraggingSplit('h');
     const startY = e.clientY;
     const origH = timelineHeight;
-
     const onMove = (ev: MouseEvent) => {
-      const dy = startY - ev.clientY;
-      setTimelineHeight(clamp(origH + dy, 210, Math.max(260, window.innerHeight - 310)));
+      setTimelineHeight(clamp(origH + (startY - ev.clientY), 210, Math.max(260, window.innerHeight - 300)));
     };
     const onUp = () => {
-      setDraggingSplit(false);
+      setDraggingSplit(null);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startLeftResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setDraggingSplit('left');
+    const startX = e.clientX;
+    const origW = leftWidth;
+    const onMove = (ev: MouseEvent) => {
+      setLeftWidth(clamp(origW + (ev.clientX - startX), 310, 480));
+    };
+    const onUp = () => {
+      setDraggingSplit(null);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startRightResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setDraggingSplit('right');
+    const startX = e.clientX;
+    const origW = rightWidth;
+    const onMove = (ev: MouseEvent) => {
+      setRightWidth(clamp(origW - (ev.clientX - startX), 274, 420));
+    };
+    const onUp = () => {
+      setDraggingSplit(null);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -291,7 +590,6 @@ export function VideoEditorApp() {
 
   return (
     <div className="editor-shell">
-      {/* Hidden local file input for real media import */}
       <input
         ref={fileInputRef}
         type="file"
@@ -306,7 +604,6 @@ export function VideoEditorApp() {
         }}
       />
 
-      {/* Top Application Header */}
       <TopBar
         projectName={state.projectName}
         saveStatus={saveStatus}
@@ -321,23 +618,25 @@ export function VideoEditorApp() {
         onRenameProject={store.setProjectName}
         onImportClick={() => fileInputRef.current?.click()}
         onNewSequence={() => {
+          playbackClock.pause();
           store.addSequence();
-          setCurrentTime(0);
+          playbackClock.seek(0, true);
         }}
         onResetProject={() => {
+          clearSavedProject();
           store.resetProject();
-          setCurrentTime(10.1);
-          setIsPlaying(false);
+          playbackClock.pause();
+          playbackClock.seek(10.1, true);
           showToast('Restored ProjectOne demo');
         }}
         onOpenExport={() => {
-          setIsPlaying(false);
+          playbackClock.pause();
           setExportOpen(true);
         }}
         onUndo={store.undo}
         onRedo={store.redo}
         onSplit={() => {
-          store.splitAtTime(currentTime);
+          store.splitAtTime(playbackClock.time);
           showToast('Split clip at playhead');
         }}
         onDuplicate={() => store.duplicateClips(state.selectedClipIds)}
@@ -350,36 +649,50 @@ export function VideoEditorApp() {
         onZoomOut={() => setZoom((z) => clamp(z * 0.8, 12, 160))}
         onFitTimeline={handleFitTimeline}
         onChangeFps={(fps) => store.setSequenceFormat(activeSequence.width, activeSequence.height, fps)}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
       />
 
-      {/* Upper 3-Column Studio Dock */}
+      {/* Upper 3-Column Resizable Studio Dock */}
       <div className="workspace-upper">
         <LeftLibraryPanel
           mediaLibrary={state.mediaLibrary}
           collapsed={leftCollapsed}
+          width={leftWidth}
           onToggleCollapse={() => setLeftCollapsed((v) => !v)}
           onImportFiles={handleImportFiles}
           onTriggerFilePicker={() => fileInputRef.current?.click()}
           onAddMediaToTimeline={(media) => {
-            store.addMediaToTimeline(media, currentTime);
+            store.addMediaToTimeline(media, playbackClock.time);
             showToast(`Added ${media.name} to timeline`);
           }}
           onAddTextPreset={(presetId) => {
-            store.addTextPresetToTimeline(presetId, currentTime);
+            store.addTextPresetToTimeline(presetId, playbackClock.time);
             showToast('Added caption clip');
           }}
+          onAutoCaptions={() => {
+            store.generateAutoCaptions();
+            showToast('Auto-generated timed captions');
+          }}
           onAddEffectPreset={(presetId) => {
-            store.addEffectPresetToTimeline(presetId, currentTime);
-            showToast('Added look effect');
+            store.addEffectPresetToTimeline(presetId, playbackClock.time);
+            showToast('Added WebGPU look effect');
           }}
           onApplyTransition={handleApplyTransition}
           onLoadTemplate={(tpl) => {
+            playbackClock.pause();
             store.loadTemplate(tpl);
-            setCurrentTime(tpl === 'creator' ? 10.1 : 1.5);
-            setIsPlaying(false);
+            playbackClock.seek(tpl === 'creator' ? 10.1 : 1.5, true);
             showToast('Loaded sequence template');
           }}
         />
+
+        {!leftCollapsed && (
+          <div
+            className={`split-handle-v ${draggingSplit === 'left' ? 'dragging' : ''}`}
+            onMouseDown={startLeftResize}
+            title="Drag to resize Media panel"
+          />
+        )}
 
         <PreviewPanel
           sequence={activeSequence}
@@ -387,9 +700,12 @@ export function VideoEditorApp() {
           currentTime={currentTime}
           totalDuration={totalDuration}
           isPlaying={isPlaying}
+          shuttleRate={shuttleRate}
+          loopRange={loopRange}
           selectedClip={selectedClip}
           safeGuides={safeGuides}
           onTogglePlay={handleTogglePlay}
+          onToggleLoop={() => setLoopRange((v) => !v)}
           onSeek={handleSeek}
           onSelectClip={(id) => store.selectClips(id ? [id] : [])}
           onUpdateClip={store.updateClip}
@@ -399,22 +715,36 @@ export function VideoEditorApp() {
         />
 
         {showInspector && (
-          <InspectorPanel
-            selectedClip={selectedClip}
-            sequence={activeSequence}
-            onUpdateClip={store.updateClip}
-            onSetSequenceFormat={store.setSequenceFormat}
-            onAddEffectPreset={(pid) => {
-              store.addEffectPresetToTimeline(pid, currentTime);
-              showToast('Added look layer');
-            }}
-          />
+          <>
+            <div
+              className={`split-handle-v ${draggingSplit === 'right' ? 'dragging' : ''}`}
+              onMouseDown={startRightResize}
+              title="Drag to resize Inspector panel"
+            />
+            <InspectorPanel
+              selectedClip={selectedClip}
+              sequence={activeSequence}
+              mediaMap={mediaMap}
+              currentTime={currentTime}
+              width={rightWidth}
+              onUpdateClip={store.updateClip}
+              onToggleKeyframe={(clipId, prop, t, val) => {
+                store.toggleClipKeyframe(clipId, prop, t, val);
+                showToast(`Updated ${prop} keyframe`);
+              }}
+              onSetSequenceFormat={store.setSequenceFormat}
+              onAddEffectPreset={(pid) => {
+                store.addEffectPresetToTimeline(pid, playbackClock.time);
+                showToast('Added WebGPU look layer');
+              }}
+            />
+          </>
         )}
       </div>
 
       {/* Horizontal Split Resizer */}
       <div
-        className={`split-handle-h ${draggingSplit ? 'dragging' : ''}`}
+        className={`split-handle-h ${draggingSplit === 'h' ? 'dragging' : ''}`}
         onMouseDown={startVerticalResize}
         title="Drag to resize timeline height"
       />
@@ -433,27 +763,25 @@ export function VideoEditorApp() {
         canUndo={canUndo}
         canRedo={canRedo}
         height={timelineHeight}
+        isRecordingVoice={isRecordingVoice}
         onSeek={handleSeek}
         onSelectClips={store.selectClips}
         onSelectSequence={(seqId) => {
-          setIsPlaying(false);
-          seqTimeMapRef.current[activeSequence.id] = playTimeRef.current;
+          playbackClock.pause();
+          seqTimeMapRef.current[activeSequence.id] = playbackClock.time;
           store.setActiveSequenceId(seqId);
           const nextTime = seqTimeMapRef.current[seqId] ?? 0;
-          playTimeRef.current = nextTime;
-          setCurrentTime(nextTime);
+          playbackClock.seek(nextTime, true);
           const targetSeq = state.sequences.find((s) => s.id === seqId);
           const firstActiveText = targetSeq?.clips.find(
             (c) => c.type === 'text' && nextTime >= c.startTime && nextTime <= c.startTime + c.duration
           );
-          if (firstActiveText) {
-            store.selectClips([firstActiveText.id]);
-          }
+          if (firstActiveText) store.selectClips([firstActiveText.id]);
         }}
         onAddSequence={() => {
-          setIsPlaying(false);
+          playbackClock.pause();
           store.addSequence();
-          setCurrentTime(0);
+          playbackClock.seek(0, true);
         }}
         onAddTrack={(type) => {
           store.addTrack(type);
@@ -468,20 +796,33 @@ export function VideoEditorApp() {
           store.splitAtTime(t, id);
           showToast('Split clip');
         }}
-        onDeleteClips={store.deleteClips}
+        onDeleteClips={(ids, ripple) => {
+          store.deleteClips(ids, ripple);
+          if (ripple) showToast('Ripple deleted clip');
+        }}
         onDuplicateClips={store.duplicateClips}
         onToggleSnapping={() => setSnapping((v) => !v)}
         onToggleMasterMute={() => setMasterMuted((v) => !v)}
         onQuickAddText={() => {
-          store.addTextPresetToTimeline('caption-pill', currentTime);
+          store.addTextPresetToTimeline('caption-pill', playbackClock.time);
           showToast('Added caption at playhead');
         }}
+        onAutoCaptions={() => {
+          store.generateAutoCaptions();
+          showToast('Auto-generated timed captions');
+        }}
+        onToggleVoiceRecord={handleToggleVoiceRecord}
+        onAddMarker={(t) => {
+          store.addMarker(t);
+          showToast('Marker added');
+        }}
+        onClearMarkers={store.clearMarkers}
+        onSetWorkArea={store.setWorkArea}
         onSetZoom={setZoom}
         onFitTimeline={handleFitTimeline}
         onDropLibraryItem={handleDropLibraryItem}
       />
 
-      {/* Real WebM Video Export Modal */}
       {exportOpen && (
         <ExportModal
           projectName={state.projectName}
@@ -492,7 +833,10 @@ export function VideoEditorApp() {
         />
       )}
 
-      {/* Subtle Action Toast */}
+      {paletteOpen && (
+        <CommandPalette actions={paletteActions} onClose={() => setPaletteOpen(false)} />
+      )}
+
       {toast && <div className="toast-banner">{toast}</div>}
     </div>
   );

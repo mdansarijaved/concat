@@ -2,10 +2,12 @@
 
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
+  AnimatableProp,
   EditorState,
   EffectPresetId,
   MediaItem,
   Sequence,
+  SequenceMarker,
   TimelineClip,
   Track,
   TrackType,
@@ -18,9 +20,17 @@ import {
   INITIAL_EDITOR_STATE,
   TEXT_PRESETS,
 } from '../data/initialProject';
+import { upsertOrRemoveKeyframe } from '../engine/keyframes';
 import { clamp, uid } from '../utils/timecode';
 
-const MAX_HISTORY = 60;
+const MAX_HISTORY = 80;
+
+const AUTO_CAPTION_LINES = [
+  'Welcome back to Concat Web Studio.',
+  'Everything you see renders in real-time 4K at 60fps.',
+  'Powered directly by WebGPU WGSL shaders in the browser.',
+  'Drag clips, grade with 3-way wheels, and export instantly.',
+];
 
 export function useEditorStore() {
   const [state, setState] = useState<EditorState>(INITIAL_EDITOR_STATE);
@@ -34,7 +44,7 @@ export function useEditorStore() {
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       setSaveStatus('saved');
-    }, 550);
+    }, 500);
   }, []);
 
   const commit = useCallback(
@@ -53,16 +63,22 @@ export function useEditorStore() {
     [triggerSavePulse]
   );
 
-  // Silent live update during drag/scrub (doesn't spam undo stack per frame)
   const mutateLive = useCallback((updater: (prev: EditorState) => EditorState) => {
     setState(updater);
   }, []);
 
-  const pushSnapshot = useCallback((snapshot: EditorState) => {
-    setHistoryPast((past) => [...past.slice(-(MAX_HISTORY - 1)), snapshot]);
-    setHistoryFuture([]);
-    triggerSavePulse();
-  }, [triggerSavePulse]);
+  const pushSnapshot = useCallback(
+    (snapshot: EditorState) => {
+      setHistoryPast((past) => [...past.slice(-(MAX_HISTORY - 1)), snapshot]);
+      setHistoryFuture([]);
+      triggerSavePulse();
+    },
+    [triggerSavePulse]
+  );
+
+  const hydrateState = useCallback((loaded: EditorState) => {
+    setState(loaded);
+  }, []);
 
   const undo = useCallback(() => {
     setHistoryPast((past) => {
@@ -149,9 +165,12 @@ export function useEditorStore() {
       const newSeq: Sequence = {
         id: newId,
         name: `Timeline ${idx}`,
-        fps: 30,
+        fps: 60,
         width: 3840,
         height: 2160,
+        inPoint: null,
+        outPoint: null,
+        markers: [],
         tracks: [
           { id: uid('track'), name: 'Text 1', type: 'text', locked: false, hidden: false, muted: false },
           { id: uid('track'), name: 'Effects 1', type: 'effect', locked: false, hidden: false, muted: false },
@@ -189,7 +208,6 @@ export function useEditorStore() {
           hidden: false,
           muted: false,
         };
-        // Insert near same track types
         const tracks = [...seq.tracks];
         const firstIdx = tracks.findIndex((t) => t.type === type);
         if (firstIdx >= 0) {
@@ -216,6 +234,37 @@ export function useEditorStore() {
     },
     [updateActiveSequence]
   );
+
+  const setWorkArea = useCallback(
+    (inPoint: number | null, outPoint: number | null) => {
+      updateActiveSequence((seq) => ({
+        ...seq,
+        inPoint,
+        outPoint,
+      }));
+    },
+    [updateActiveSequence]
+  );
+
+  const addMarker = useCallback(
+    (time: number, label?: string) => {
+      updateActiveSequence((seq) => {
+        const existing = seq.markers || [];
+        const marker: SequenceMarker = {
+          id: uid('mkr'),
+          time: Number(Math.max(0, time).toFixed(3)),
+          label: label || `Marker ${existing.length + 1}`,
+          color: '#f59e0b',
+        };
+        return { ...seq, markers: [...existing, marker] };
+      });
+    },
+    [updateActiveSequence]
+  );
+
+  const clearMarkers = useCallback(() => {
+    updateActiveSequence((seq) => ({ ...seq, markers: [] }));
+  }, [updateActiveSequence]);
 
   const addMediaItems = useCallback(
     (items: MediaItem[]) => {
@@ -329,6 +378,47 @@ export function useEditorStore() {
     [commit]
   );
 
+  const generateAutoCaptions = useCallback(() => {
+    commit((prev) => {
+      const seq = prev.sequences.find((s) => s.id === prev.activeSequenceId);
+      if (!seq) return prev;
+      const found = findOrCreateTrack(seq, 'text');
+      const audioClips = seq.clips
+        .filter((c) => c.type === 'audio')
+        .sort((a, b) => a.startTime - b.startTime);
+
+      const totalEnd =
+        audioClips.length > 0
+          ? Math.max(...audioClips.map((a) => a.startTime + a.duration))
+          : 16;
+
+      const segmentDur = Math.max(2.5, totalEnd / AUTO_CAPTION_LINES.length);
+      const generated: TimelineClip[] = AUTO_CAPTION_LINES.map((line, i) => ({
+        id: uid('cap'),
+        trackId: found.trackId,
+        type: 'text',
+        name: line,
+        startTime: Number((i * segmentDur + 0.15).toFixed(2)),
+        duration: Number((segmentDur - 0.25).toFixed(2)),
+        trimStart: 0,
+        sourceDuration: 30,
+        text: line,
+        textStyle: { ...DEFAULT_TEXT_STYLE },
+        transform: { x: 0, y: 0.37, scale: 69, rotation: 0, opacity: 100 },
+      }));
+
+      // Replace existing clips on that text track with freshly timed auto-captions
+      const kept = found.seq.clips.filter((c) => c.trackId !== found.trackId);
+      return {
+        ...prev,
+        selectedClipIds: generated[0] ? [generated[0].id] : [],
+        sequences: prev.sequences.map((s) =>
+          s.id === seq.id ? { ...found.seq, clips: [...kept, ...generated] } : s
+        ),
+      };
+    });
+  }, [commit]);
+
   const addEffectPresetToTimeline = useCallback(
     (presetId: EffectPresetId, startTime: number, targetTrackId?: string) => {
       const def = EFFECT_PRESETS[presetId] || EFFECT_PRESETS.vivid;
@@ -406,6 +496,16 @@ export function useEditorStore() {
     [mutateLive, updateActiveSequence]
   );
 
+  const toggleClipKeyframe = useCallback(
+    (clipId: string, prop: AnimatableProp, globalTime: number, value: number) => {
+      updateClip(clipId, (clip) => {
+        const localTime = clamp(globalTime - clip.startTime, 0, Math.max(0.1, clip.duration));
+        return upsertOrRemoveKeyframe(clip, prop, localTime, value, 'toggle');
+      });
+    },
+    [updateClip]
+  );
+
   const splitAtTime = useCallback(
     (playheadTime: number, targetClipId?: string) => {
       commit((prev) => {
@@ -437,10 +537,7 @@ export function useEditorStore() {
             continue;
           }
           const offset = playheadTime - clip.startTime;
-          const leftClip: TimelineClip = {
-            ...clip,
-            duration: offset,
-          };
+          const leftClip: TimelineClip = { ...clip, duration: offset };
           const rightId = uid('clip');
           const rightClip: TimelineClip = {
             ...clip,
@@ -470,7 +567,7 @@ export function useEditorStore() {
   );
 
   const deleteClips = useCallback(
-    (ids: string[]) => {
+    (ids: string[], ripple = false) => {
       if (ids.length === 0) return;
       commit((prev) => ({
         ...prev,
@@ -478,10 +575,20 @@ export function useEditorStore() {
         sequences: prev.sequences.map((seq) => {
           if (seq.id !== prev.activeSequenceId) return seq;
           const lockedIds = new Set(seq.tracks.filter((t) => t.locked).map((t) => t.id));
-          return {
-            ...seq,
-            clips: seq.clips.filter((c) => !ids.includes(c.id) || lockedIds.has(c.trackId)),
-          };
+          const removed = seq.clips.filter((c) => ids.includes(c.id) && !lockedIds.has(c.trackId));
+          let remaining = seq.clips.filter((c) => !ids.includes(c.id) || lockedIds.has(c.trackId));
+
+          if (ripple && removed.length > 0) {
+            // Pull subsequent clips on each affected track leftward to close the gap
+            for (const del of removed) {
+              remaining = remaining.map((c) =>
+                c.trackId === del.trackId && c.startTime >= del.startTime + del.duration - 0.05
+                  ? { ...c, startTime: Math.max(0, Number((c.startTime - del.duration).toFixed(3))) }
+                  : c
+              );
+            }
+          }
+          return { ...seq, clips: remaining };
         }),
       }));
     },
@@ -556,14 +663,20 @@ export function useEditorStore() {
               id: uid('clip'),
               trackId: textTrack,
               type: 'text',
-              name: 'OUTDOOR SERIES',
+              name: 'OUTDOOR SERIES · 4K60',
               startTime: 0.4,
               duration: 5.0,
               trimStart: 0,
               sourceDuration: 20,
-              text: 'OUTDOOR SERIES',
-              textStyle: { ...DEFAULT_TEXT_STYLE, fontFamily: 'Syne', fontWeight: 800, fontSize: 9.5, background: false },
+              text: 'OUTDOOR SERIES · 4K60',
+              textStyle: { ...DEFAULT_TEXT_STYLE, fontFamily: 'Syne', fontWeight: 800, fontSize: 9.0, background: false },
               transform: { x: 0, y: 0, scale: 95, rotation: 0, opacity: 100 },
+              keyframes: {
+                scale: [
+                  { id: uid('kf'), time: 0, value: 82, easing: 'ease-out' },
+                  { id: uid('kf'), time: 2.5, value: 104, easing: 'ease-in-out' },
+                ],
+              },
             },
             {
               id: uid('clip'),
@@ -580,7 +693,7 @@ export function useEditorStore() {
               id: uid('clip'),
               trackId: vidTrack,
               type: 'video',
-              name: '8053491-uhd_3840_2160_30fps.mp4',
+              name: '8053491-uhd_3840_2160_60fps.mp4',
               mediaId: 'media-track',
               startTime: 0,
               duration: 5,
@@ -593,7 +706,7 @@ export function useEditorStore() {
               id: uid('clip'),
               trackId: vidTrack,
               type: 'video',
-              name: '16703814_3840_2160_25fps.mp4',
+              name: '16703814_3840_2160_60fps.mp4',
               mediaId: 'media-cove',
               startTime: 5,
               duration: 5,
@@ -607,7 +720,7 @@ export function useEditorStore() {
               id: uid('clip'),
               trackId: vidTrack,
               type: 'video',
-              name: '16826521_3840_2160_30fps.mp4',
+              name: '16826521_3840_2160_60fps.mp4',
               mediaId: 'media-night',
               startTime: 10,
               duration: 5,
@@ -661,7 +774,7 @@ export function useEditorStore() {
               id: uid('clip'),
               trackId: vidTrack,
               type: 'video',
-              name: '4962731-uhd_3840_2160_25fps.mp4',
+              name: '4962731-uhd_3840_2160_60fps.mp4',
               mediaId: 'media-creator',
               startTime: 0,
               duration: 10,
@@ -700,7 +813,7 @@ export function useEditorStore() {
               id: uid('clip'),
               trackId: vidTrack,
               type: 'video',
-              name: '16626363_1920_1080_30fps.mp4',
+              name: '16626363_3840_2160_60fps.mp4',
               mediaId: 'media-tulips',
               startTime: 0,
               duration: 10,
@@ -738,18 +851,24 @@ export function useEditorStore() {
     undo,
     redo,
     pushSnapshot,
+    hydrateState,
     setProjectName,
     selectClips,
     setActiveSequenceId,
     addSequence,
     addTrack,
     toggleTrackProp,
+    setWorkArea,
+    addMarker,
+    clearMarkers,
     addMediaItems,
     addMediaToTimeline,
     addTextPresetToTimeline,
+    generateAutoCaptions,
     addEffectPresetToTimeline,
     applyTransitionToClip,
     updateClip,
+    toggleClipKeyframe,
     splitAtTime,
     deleteClips,
     duplicateClips,
