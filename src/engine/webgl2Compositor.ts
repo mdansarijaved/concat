@@ -124,6 +124,8 @@ uniform vec4 u_texelInfo; // invH, width, height, splitCompare
 uniform float u_curveStrength;
 uniform vec4 u_fx0; // pixelate, posterize, glitch, fisheye
 uniform vec4 u_fx1; // halftone, specialMode, specialStrength, letterbox
+uniform float u_hslMode; // 0 = off, 1 = on, 2..9 = soloBand + 2
+uniform vec4 u_hslBands[8];
 
 in vec2 v_uv;
 out vec4 fragColor;
@@ -132,6 +134,80 @@ float hash12(vec2 p, float t) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031 + t * 0.173);
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
+}
+
+vec3 rgbToHsl(vec3 c) {
+  float maxC = max(c.r, max(c.g, c.b));
+  float minC = min(c.r, min(c.g, c.b));
+  float l = (maxC + minC) * 0.5;
+  float d = maxC - minC;
+  if (d < 0.00001) return vec3(0.0, 0.0, l);
+  float s = l > 0.5 ? d / max(0.00001, 2.0 - maxC - minC) : d / max(0.00001, maxC + minC);
+  float h = 0.0;
+  if (maxC == c.r) h = ((c.g - c.b) / d + (c.g < c.b ? 6.0 : 0.0)) / 6.0;
+  else if (maxC == c.g) h = ((c.b - c.r) / d + 2.0) / 6.0;
+  else h = ((c.r - c.g) / d + 4.0) / 6.0;
+  return vec3(h, s, l);
+}
+
+float hue2rgb(float p, float q, float tIn) {
+  float t = tIn;
+  if (t < 0.0) t += 1.0;
+  if (t > 1.0) t -= 1.0;
+  if (t < 0.1666667) return p + (q - p) * 6.0 * t;
+  if (t < 0.5) return q;
+  if (t < 0.6666667) return p + (q - p) * (0.6666667 - t) * 6.0;
+  return p;
+}
+
+vec3 hslToRgb(vec3 hsl) {
+  if (hsl.y < 0.00001) return vec3(hsl.z);
+  float q = hsl.z < 0.5 ? hsl.z * (1.0 + hsl.y) : hsl.z + hsl.y - hsl.z * hsl.y;
+  float p = 2.0 * hsl.z - q;
+  return vec3(hue2rgb(p, q, hsl.x + 0.3333333), hue2rgb(p, q, hsl.x), hue2rgb(p, q, hsl.x - 0.3333333));
+}
+
+vec3 applyHslSecondary(vec3 inRgb, float hslMode) {
+  vec3 c = clamp(inRgb, vec3(0.0), vec3(1.0));
+  vec3 hsl = rgbToHsl(c);
+  float satGate = smoothstep(0.04, 0.16, hsl.y);
+  float centers[8] = float[8](0.0, 0.0833333, 0.1666667, 0.3333333, 0.5, 0.625, 0.7638889, 0.8888889);
+  int soloIdx = int(floor(hslMode + 0.5)) - 2;
+  float dHue = 0.0, dSat = 0.0, dLum = 0.0, soloW = 0.0;
+
+  for (int i = 0; i < 8; i++) {
+    float ctr = centers[i];
+    float prev = centers[(i + 7) % 8];
+    float next = centers[(i + 1) % 8];
+    float diff = hsl.x - ctr;
+    if (diff > 0.5) diff -= 1.0;
+    if (diff < -0.5) diff += 1.0;
+    float leftSpan = ctr - prev;
+    if (leftSpan <= 0.0) leftSpan += 1.0;
+    float rightSpan = next - ctr;
+    if (rightSpan <= 0.0) rightSpan += 1.0;
+    float w = 0.0;
+    if (diff < 0.0 && -diff < leftSpan) w = 0.5 + 0.5 * cos(3.14159265 * (-diff) / leftSpan);
+    else if (diff >= 0.0 && diff < rightSpan) w = 0.5 + 0.5 * cos(3.14159265 * diff / rightSpan);
+    if (w > 0.0001) {
+      vec4 adj = u_hslBands[i];
+      dHue += adj.x * w;
+      dSat += adj.y * w;
+      dLum += adj.z * w;
+      if (soloIdx == i) soloW = w;
+    }
+  }
+
+  float nh = fract(hsl.x + dHue * 0.125 * satGate + 1.0);
+  float ns = clamp(hsl.y * (1.0 + dSat * satGate), 0.0, 1.0);
+  float nl = clamp(hsl.z + dLum * 0.35 * satGate * (1.0 - abs(2.0 * hsl.z - 1.0) * 0.55), 0.0, 1.0);
+  vec3 outCol = hslToRgb(vec3(nh, ns, nl));
+  if (soloIdx >= 0 && soloIdx < 8) {
+    float keep = clamp(soloW * satGate, 0.0, 1.0);
+    vec3 mono = vec3(dot(outCol, vec3(0.2126, 0.7152, 0.0722)) * 0.42);
+    outCol = mix(mono, outCol, keep);
+  }
+  return outCol;
 }
 
 vec3 thermalColor(float t) {
@@ -355,6 +431,11 @@ void main() {
     float vibBoost = u_p0.w * (1.0 - clamp(currentSat * 1.4, 0.0, 1.0)) * 0.75;
     float luma2 = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
     rgb = mix(vec3(luma2), rgb, 1.0 + vibBoost);
+  }
+
+  // 8-Band HSL Secondary Color Mixer
+  if (u_hslMode > 0.5) {
+    rgb = applyHslSecondary(rgb, u_hslMode);
   }
 
   // 256-entry RGB Tone Curve LUT Lookup
@@ -929,6 +1010,9 @@ export class WebGL2Compositor {
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_texelInfo'), 1 / Math.max(1, height), width, height, options?.splitCompare ? (options.splitPosition ?? 0.5) : 0.0);
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_fx0'), grade.pixelate, grade.posterize, grade.glitch, grade.fisheye);
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_fx1'), grade.halftone, grade.specialMode, grade.specialStrength, grade.letterbox);
+    const hslMode = grade.hslSoloBand >= 0 ? grade.hslSoloBand + 2 : grade.hslActive ? 1 : 0;
+    gl.uniform1f(gl.getUniformLocation(this.postProg, 'u_hslMode'), hslMode);
+    gl.uniform4fv(gl.getUniformLocation(this.postProg, 'u_hslBands'), grade.hslBands);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
     // PASS 3: Crisp GPU-Cached Text Overlays on Top

@@ -40,7 +40,7 @@ import {
 } from '../engine/keyframes';
 import { clamp, uid } from '../utils/timecode';
 import { StudioSelect } from './StudioSelect';
-import { ColorWheelControl, LiveHistogramScope, ToneCurveEditor } from './ColorScopePanel';
+import { ColorWheelControl, HslSecondaryMixer, LiveHistogramScope, ToneCurveEditor } from './ColorScopePanel';
 import { BUILTIN_3D_LUTS, parseCubeLut } from '../engine/cubeLut';
 import { exportGradeAsCubeLut } from '../engine/gradeUtils';
 
@@ -135,6 +135,7 @@ export function InspectorPanel({
   const [lutOpen, setLutOpen] = useState(true);
   const [lutError, setLutError] = useState<string | null>(null);
   const [curvesOpen, setCurvesOpen] = useState(true);
+  const [hslOpen, setHslOpen] = useState(true);
   const [opticalOpen, setOpticalOpen] = useState(true);
   const [cropOpen, setCropOpen] = useState(false);
   const [chromaOpen, setChromaOpen] = useState(false);
@@ -929,6 +930,20 @@ export function InspectorPanel({
               </button>
               {curvesOpen && (
                 <ToneCurveEditor curves={fx.curves} onChange={(nextCurves) => patchFx({ curves: nextCurves }, false)} />
+              )}
+
+              <div style={{ height: 1, background: 'var(--border-panel)', margin: '2px 0' }} />
+              <button className="inspector-section-toggle" onClick={() => setHslOpen((v) => !v)}>
+                <span>HSL Secondary (8-Band)</span>
+                {hslOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
+              </button>
+              {hslOpen && (
+                <HslSecondaryMixer
+                  hsl={fx.hsl}
+                  soloBand={fx.hslSoloBand}
+                  onChange={(nextHsl, rec) => patchFx({ hsl: nextHsl }, Boolean(rec))}
+                  onChangeSoloBand={(bandIdx) => patchFx({ hslSoloBand: bandIdx }, false)}
+                />
               )}
 
               <div style={{ height: 1, background: 'var(--border-panel)', margin: '2px 0' }} />

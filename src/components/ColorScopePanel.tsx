@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { Eye, RotateCcw } from 'lucide-react';
 import { MediaItem, Sequence } from '../types/editor';
 import { sampleGradedScopePixels } from '../engine/webgpuCompositor';
 import {
@@ -10,6 +10,15 @@ import {
   evaluateCurve256,
   ToneCurves,
 } from '../engine/toneCurve';
+import {
+  createDefaultHslMixer,
+  HSL_BANDS,
+  HslBandAdjustment,
+  HslBandId,
+  HslMixerState,
+  isBandModified,
+  isIdentityHslMixer,
+} from '../engine/hslSecondary';
 import { clamp } from '../utils/timecode';
 
 interface LiveHistogramScopeProps {
@@ -473,6 +482,243 @@ export function ToneCurveEditor({ curves, onChange }: ToneCurveEditorProps) {
           />
         ))}
       </svg>
+    </div>
+  );
+}
+
+// ============================================================================
+// DaVinci / Lightroom / Photoshop 8-Band HSL Secondary Color Mixer
+// ============================================================================
+interface HslSecondaryMixerProps {
+  hsl?: Partial<HslMixerState>;
+  soloBand?: number;
+  onChange: (nextHsl: HslMixerState, recordHistory?: boolean) => void;
+  onChangeSoloBand: (bandIndex: number | undefined) => void;
+}
+
+export function HslSecondaryMixer({
+  hsl,
+  soloBand,
+  onChange,
+  onChangeSoloBand,
+}: HslSecondaryMixerProps) {
+  const [activeBandId, setActiveBandId] = useState<HslBandId>('orange');
+  const fullState = useMemo<HslMixerState>(
+    () => ({ ...createDefaultHslMixer(), ...(hsl || {}) }),
+    [hsl]
+  );
+
+  const activeMeta = HSL_BANDS.find((b) => b.id === activeBandId) || HSL_BANDS[1];
+  const activeAdj = fullState[activeBandId];
+  const isSolo = soloBand === activeMeta.index;
+  const hasAny = !isIdentityHslMixer(fullState);
+
+  const patchBand = (patch: Partial<HslBandAdjustment>, record = false) => {
+    onChange(
+      {
+        ...fullState,
+        [activeBandId]: { ...activeAdj, ...patch },
+      },
+      record
+    );
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: '2px 0 4px' }}>
+      {/* 8-Band Perceptual Hue Swatch Strip */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(8, 1fr)',
+          gap: 4,
+          background: '#111113',
+          border: '1px solid var(--border-subtle)',
+          borderRadius: 6,
+          padding: 4,
+        }}
+      >
+        {HSL_BANDS.map((band) => {
+          const selected = band.id === activeBandId;
+          const modified = isBandModified(fullState[band.id]);
+          const bandSolo = soloBand === band.index;
+          return (
+            <button
+              key={band.id}
+              type="button"
+              title={`${band.label} (${band.hint})`}
+              onClick={() => {
+                setActiveBandId(band.id);
+                if (typeof soloBand === 'number' && soloBand >= 0) {
+                  onChangeSoloBand(band.index);
+                }
+              }}
+              style={{
+                position: 'relative',
+                height: 22,
+                borderRadius: 4,
+                border: selected
+                  ? '1.5px solid rgba(255,255,255,0.85)'
+                  : '1px solid rgba(255,255,255,0.08)',
+                background: selected ? 'rgba(255,255,255,0.09)' : 'transparent',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                padding: 0,
+              }}
+            >
+              <span
+                style={{
+                  width: 11,
+                  height: 11,
+                  borderRadius: '50%',
+                  background: band.swatch,
+                  boxShadow: bandSolo ? `0 0 0 2px #111, 0 0 0 3.5px ${band.swatch}` : 'none',
+                }}
+              />
+              {modified && (
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 1.5,
+                    right: 1.5,
+                    width: 4,
+                    height: 4,
+                    borderRadius: '50%',
+                    background: '#38bdf8',
+                  }}
+                />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Band Title + Qualifier Highlight Matte + Reset */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <span
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: '50%',
+              background: activeMeta.swatch,
+              flexShrink: 0,
+            }}
+          />
+          <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-primary)' }}>
+            {activeMeta.label}
+          </span>
+          <span
+            style={{
+              fontSize: 10,
+              color: 'var(--text-muted)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {activeMeta.hint}
+          </span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          <button
+            type="button"
+            className={`anim-preset-chip ${isSolo ? 'active' : ''}`}
+            style={{
+              padding: '2px 6px',
+              fontSize: 10,
+              borderColor: isSolo ? '#38bdf8' : undefined,
+              color: isSolo ? '#38bdf8' : undefined,
+            }}
+            title="Qualifier Highlight Matte: isolate pixels targeted by this hue band"
+            onClick={() => onChangeSoloBand(isSolo ? undefined : activeMeta.index)}
+          >
+            <Eye size={10} />
+            <span>Matte</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 20, height: 20 }}
+            title={
+              isBandModified(activeAdj)
+                ? `Reset ${activeMeta.label} band`
+                : hasAny
+                ? 'Reset all 8 HSL bands'
+                : 'Reset HSL'
+            }
+            onClick={() => {
+              if (isBandModified(activeAdj)) {
+                patchBand({ hue: 0, sat: 0, lum: 0 }, true);
+              } else {
+                onChange(createDefaultHslMixer(), true);
+                onChangeSoloBand(undefined);
+              }
+            }}
+          >
+            <RotateCcw size={10.5} />
+          </button>
+        </div>
+      </div>
+
+      {/* Hue / Saturation / Luminance Sliders */}
+      <div className="prop-row">
+        <span className="prop-label">Hue Shift</span>
+        <div className="prop-control">
+          <input
+            type="range"
+            className="studio-range"
+            min={-100}
+            max={100}
+            value={Math.round(activeAdj.hue)}
+            title="Double-click to reset Hue Shift"
+            onDoubleClick={() => patchBand({ hue: 0 }, true)}
+            onChange={(e) => patchBand({ hue: Number(e.target.value) }, false)}
+          />
+          <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
+            {activeAdj.hue > 0 ? `+${Math.round(activeAdj.hue * 0.45)}°` : `${Math.round(activeAdj.hue * 0.45)}°`}
+          </span>
+        </div>
+      </div>
+
+      <div className="prop-row">
+        <span className="prop-label">Saturation</span>
+        <div className="prop-control">
+          <input
+            type="range"
+            className="studio-range"
+            min={-100}
+            max={100}
+            value={Math.round(activeAdj.sat)}
+            title="Double-click to reset Saturation"
+            onDoubleClick={() => patchBand({ sat: 0 }, true)}
+            onChange={(e) => patchBand({ sat: Number(e.target.value) }, false)}
+          />
+          <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
+            {activeAdj.sat > 0 ? `+${Math.round(activeAdj.sat)}` : Math.round(activeAdj.sat)}
+          </span>
+        </div>
+      </div>
+
+      <div className="prop-row">
+        <span className="prop-label">Luminance</span>
+        <div className="prop-control">
+          <input
+            type="range"
+            className="studio-range"
+            min={-100}
+            max={100}
+            value={Math.round(activeAdj.lum)}
+            title="Double-click to reset Luminance"
+            onDoubleClick={() => patchBand({ lum: 0 }, true)}
+            onChange={(e) => patchBand({ lum: Number(e.target.value) }, false)}
+          />
+          <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
+            {activeAdj.lum > 0 ? `+${Math.round(activeAdj.lum)}` : Math.round(activeAdj.lum)}
+          </span>
+        </div>
+      </div>
     </div>
   );
 }

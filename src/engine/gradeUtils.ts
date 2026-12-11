@@ -9,6 +9,11 @@ import {
   samplePackedLut3D,
   serializeCubeLut,
 } from './cubeLut';
+import {
+  applyHslSecondaryRgb,
+  HSL_BANDS,
+  isIdentityHslMixer,
+} from './hslSecondary';
 
 export const SPECIAL_FX_MODE_INDEX: Record<SpecialFxMode, number> = {
   none: 0,
@@ -61,6 +66,9 @@ export interface AggregatedGrade {
   lut3dSize: number; // 2..33
   lut3dStrength: number; // 0..1
   lut3dHash: string;
+  hslBands: Float32Array; // 8 * vec4(hueNorm, satNorm, lumNorm, 0)
+  hslActive: boolean;
+  hslSoloBand: number; // -1 = off, 0..7 = Highlight Matte
 }
 
 const IDENTITY_LUT = buildCombinedCurveLutRGBA();
@@ -104,6 +112,9 @@ export function aggregateEffectsAtTime(
     lut3dSize: IDENTITY_3D_LUT.size,
     lut3dStrength: 0,
     lut3dHash: IDENTITY_3D_LUT.hash,
+    hslBands: new Float32Array(32),
+    hslActive: false,
+    hslSoloBand: -1,
   };
 
   let activeCurves: ToneCurves | undefined;
@@ -176,6 +187,21 @@ export function aggregateEffectsAtTime(
         activeLut3d = resolved;
         activeLut3dStrength = clamp((fx.lut3d.strength / 100) * k, 0, 1);
       }
+    }
+    if (fx.hsl && !isIdentityHslMixer(fx.hsl)) {
+      for (const band of HSL_BANDS) {
+        const adj = fx.hsl[band.id];
+        if (!adj) continue;
+        const base = band.index * 4;
+        out.hslBands[base] += clamp(adj.hue / 100, -1, 1) * k;
+        out.hslBands[base + 1] += clamp(adj.sat / 100, -1, 1) * k;
+        out.hslBands[base + 2] += clamp(adj.lum / 100, -1, 1) * k;
+      }
+      out.hslActive = true;
+    }
+    if (typeof fx.hslSoloBand === 'number' && fx.hslSoloBand >= 0 && fx.hslSoloBand < 8) {
+      out.hslSoloBand = fx.hslSoloBand;
+      out.hslActive = true;
     }
   }
 
@@ -475,6 +501,14 @@ export function applyGradeToPixelBuffer(
       r = l2 + (r - l2) * boost;
       gr = l2 + (gr - l2) * boost;
       b = l2 + (b - l2) * boost;
+    }
+
+    // 8-Band HSL Secondary Color Mixer (DaVinci / Lightroom / Photoshop Camera Raw)
+    if (g.hslActive) {
+      const [hr, hg, hb] = applyHslSecondaryRgb(r, gr, b, g.hslBands, g.hslSoloBand);
+      r = hr;
+      gr = hg;
+      b = hb;
     }
 
     // 256-entry RGB Tone Curve LUT

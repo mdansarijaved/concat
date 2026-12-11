@@ -1,4 +1,5 @@
 import type { ToneCurves } from '../engine/toneCurve';
+import type { HslMixerState } from '../engine/hslSecondary';
 
 export type MediaKind = 'video' | 'audio' | 'image';
 export type MediaSubCategory = 'all' | 'video' | 'audio' | 'images' | 'speech' | 'processed';
@@ -168,6 +169,8 @@ export interface EffectProps {
   gain?: [number, number, number]; // -0.5..0.5 RGB
   curves?: ToneCurves;
   lut3d?: Lut3DProps;
+  hsl?: Partial<HslMixerState>;
+  hslSoloBand?: number; // -1 or undefined = off, 0..7 = Highlight Qualifier Matte
 }
 
 export interface AudioEqProps {

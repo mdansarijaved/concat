@@ -209,9 +209,10 @@ struct GradeUniforms {
   gammaGuide: vec4<f32>,
   gainInvW: vec4<f32>,
   texelInfo: vec4<f32>, // invH, width, height, splitCompareX
-  curveInfo: vec4<f32>, // x: curveStrength (0..1), y: lut3dStrength (0..1), z: lut3dSize, w: pad
+  curveInfo: vec4<f32>, // x: curveStrength (0..1), y: lut3dStrength (0..1), z: lut3dSize, w: hslMode (0=off, 1=on, 2..9=soloBand+2)
   fx0: vec4<f32>, // pixelate, posterize, glitch, fisheye
   fx1: vec4<f32>, // halftone, specialMode (0..12), specialStrength, letterbox
+  hslBands: array<vec4<f32>, 8>, // 8 perceptual color bands: (hue, sat, lum, 0)
 };
 
 @group(0) @binding(0) var<uniform> g: GradeUniforms;
@@ -245,6 +246,106 @@ fn hash12(p: vec2<f32>, t: f32) -> f32 {
   var p3 = fract(vec3<f32>(p.xyx) * 0.1031 + t * 0.173);
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
+}
+
+fn rgbToHsl(c: vec3<f32>) -> vec3<f32> {
+  let maxC = max(c.r, max(c.g, c.b));
+  let minC = min(c.r, min(c.g, c.b));
+  let l = (maxC + minC) * 0.5;
+  let d = maxC - minC;
+  if (d < 0.00001) {
+    return vec3<f32>(0.0, 0.0, l);
+  }
+  let s = select(d / max(0.00001, maxC + minC), d / max(0.00001, 2.0 - maxC - minC), l > 0.5);
+  var h = 0.0;
+  if (maxC == c.r) {
+    h = ((c.g - c.b) / d + select(0.0, 6.0, c.g < c.b)) / 6.0;
+  } else if (maxC == c.g) {
+    h = ((c.b - c.r) / d + 2.0) / 6.0;
+  } else {
+    h = ((c.r - c.g) / d + 4.0) / 6.0;
+  }
+  return vec3<f32>(h, s, l);
+}
+
+fn hue2rgb(p: f32, q: f32, tIn: f32) -> f32 {
+  var t = tIn;
+  if (t < 0.0) { t += 1.0; }
+  if (t > 1.0) { t -= 1.0; }
+  if (t < 0.1666667) { return p + (q - p) * 6.0 * t; }
+  if (t < 0.5) { return q; }
+  if (t < 0.6666667) { return p + (q - p) * (0.6666667 - t) * 6.0; }
+  return p;
+}
+
+fn hslToRgb(hsl: vec3<f32>) -> vec3<f32> {
+  if (hsl.y < 0.00001) {
+    return vec3<f32>(hsl.z);
+  }
+  let q = select(hsl.z + hsl.y - hsl.z * hsl.y, hsl.z * (1.0 + hsl.y), hsl.z < 0.5);
+  let p = 2.0 * hsl.z - q;
+  return vec3<f32>(
+    hue2rgb(p, q, hsl.x + 0.3333333),
+    hue2rgb(p, q, hsl.x),
+    hue2rgb(p, q, hsl.x - 0.3333333)
+  );
+}
+
+fn applyHslSecondary(inRgb: vec3<f32>, hslMode: f32) -> vec3<f32> {
+  let c = clamp(inRgb, vec3<f32>(0.0), vec3<f32>(1.0));
+  let hsl = rgbToHsl(c);
+  let satGate = smoothstep(0.04, 0.16, hsl.y);
+  var centers = array<f32, 8>(
+    0.0, 0.0833333, 0.1666667, 0.3333333, 0.5, 0.625, 0.7638889, 0.8888889
+  );
+  let soloIdx = i32(round(hslMode)) - 2;
+
+  var dHue = 0.0;
+  var dSat = 0.0;
+  var dLum = 0.0;
+  var soloW = 0.0;
+
+  for (var i: i32 = 0; i < 8; i++) {
+    let ctr = centers[i];
+    let prev = centers[(i + 7) % 8];
+    let next = centers[(i + 1) % 8];
+    var diff = hsl.x - ctr;
+    if (diff > 0.5) { diff -= 1.0; }
+    if (diff < -0.5) { diff += 1.0; }
+    var leftSpan = ctr - prev;
+    if (leftSpan <= 0.0) { leftSpan += 1.0; }
+    var rightSpan = next - ctr;
+    if (rightSpan <= 0.0) { rightSpan += 1.0; }
+
+    var w = 0.0;
+    if (diff < 0.0 && -diff < leftSpan) {
+      w = 0.5 + 0.5 * cos(3.14159265 * (-diff) / leftSpan);
+    } else if (diff >= 0.0 && diff < rightSpan) {
+      w = 0.5 + 0.5 * cos(3.14159265 * diff / rightSpan);
+    }
+
+    if (w > 0.0001) {
+      let adj = g.hslBands[i];
+      dHue += adj.x * w;
+      dSat += adj.y * w;
+      dLum += adj.z * w;
+      if (soloIdx == i) {
+        soloW = w;
+      }
+    }
+  }
+
+  let nh = fract(hsl.x + dHue * 0.125 * satGate + 1.0);
+  let ns = clamp(hsl.y * (1.0 + dSat * satGate), 0.0, 1.0);
+  let nl = clamp(hsl.z + dLum * 0.35 * satGate * (1.0 - abs(2.0 * hsl.z - 1.0) * 0.55), 0.0, 1.0);
+  var outCol = hslToRgb(vec3<f32>(nh, ns, nl));
+
+  if (soloIdx >= 0 && soloIdx < 8) {
+    let keep = clamp(soloW * satGate, 0.0, 1.0);
+    let mono = vec3<f32>(dot(outCol, vec3<f32>(0.2126, 0.7152, 0.0722)) * 0.42);
+    outCol = mix(mono, outCol, keep);
+  }
+  return outCol;
 }
 
 fn thermalColor(t: f32) -> vec3<f32> {
@@ -473,6 +574,11 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     let vibBoost = g.p0.w * (1.0 - clamp(currentSat * 1.4, 0.0, 1.0)) * 0.75;
     let luma2 = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     rgb = mix(vec3<f32>(luma2), rgb, 1.0 + vibBoost);
+  }
+
+  // 8-Band HSL Secondary Color Mixer (DaVinci / Lightroom / Photoshop Camera Raw)
+  if (g.curveInfo.w > 0.5) {
+    rgb = applyHslSecondary(rgb, g.curveInfo.w);
   }
 
   // 256-entry GPU 1D RGB Tone Curve LUT Lookup!
@@ -792,7 +898,7 @@ export class HybridCompositor {
 
     this.gradeUniformBuf = device.createBuffer({
       label: 'GradeUniforms',
-      size: 176, // 11 * vec4<f32> = 176 bytes
+      size: 304, // (11 + 8) * vec4<f32> = 304 bytes
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -1241,7 +1347,9 @@ export class HybridCompositor {
     scenePass.end();
 
     // PASS 2 & 3: Pro Color Grade Shader + 256-entry Curve LUT + Crisp Text Overlays
-    const gradeData = new Float32Array([
+    const hslMode = grade.hslSoloBand >= 0 ? grade.hslSoloBand + 2 : grade.hslActive ? 1 : 0;
+    const gradeData = new Float32Array(76);
+    gradeData.set([
       grade.brightness, grade.contrast, grade.saturation, grade.vibrance,
       grade.exposure, grade.temperature, grade.tint, grade.highlights,
       grade.shadows, grade.sharpen, grade.chromatic, grade.blur,
@@ -1250,10 +1358,11 @@ export class HybridCompositor {
       grade.gamma[0], grade.gamma[1], grade.gamma[2], options?.safeGuides ? 1 : 0,
       grade.gain[0], grade.gain[1], grade.gain[2], 1 / Math.max(1, width),
       1 / Math.max(1, height), width, height, options?.splitCompare ? (options.splitPosition ?? 0.5) : 0.0,
-      grade.curveStrength, grade.lut3dStrength, grade.lut3dSize, 0,
+      grade.curveStrength, grade.lut3dStrength, grade.lut3dSize, hslMode,
       grade.pixelate, grade.posterize, grade.glitch, grade.fisheye,
       grade.halftone, grade.specialMode, grade.specialStrength, grade.letterbox,
-    ]);
+    ], 0);
+    gradeData.set(grade.hslBands, 44);
     device.queue.writeBuffer(this.gradeUniformBuf!, 0, gradeData);
 
     const swapView = gpuCtx.getCurrentTexture().createView();
