@@ -106,6 +106,19 @@ const TRACK_HEIGHTS: Record<TrackDensity, Record<TrackType, number>> = {
   expanded: { text: 54, effect: 54, video: 98, audio: 62 },
 };
 
+function buildWaveformSvgPath(wf: number[] | undefined, barCount: number): string {
+  const len = wf?.length ?? 0;
+  let d = '';
+  for (let i = 0; i < barCount; i++) {
+    const wfIdx = len ? Math.floor((i / barCount) * len) : 0;
+    const amp = len ? (wf![wfIdx] ?? 0.35) : 0.35 + ((i * 17) % 10) / 16;
+    const h = clamp(amp * 92, 14, 96);
+    const x = i * 4 + 0.6;
+    d += `M${x} 100V${(100 - h).toFixed(1)}`;
+  }
+  return d;
+}
+
 export function TimelinePanel({
   sequences,
   activeSequence,
@@ -155,6 +168,9 @@ export function TimelinePanel({
   const lanesViewportRef = useRef<HTMLDivElement>(null);
   const headersScrollRef = useRef<HTMLDivElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
+  const skimmerBadgeRef = useRef<HTMLDivElement>(null);
+  const skimmerLineRef = useRef<HTMLDivElement>(null);
+  const dragHudRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
 
@@ -162,7 +178,6 @@ export function TimelinePanel({
   const [rippleMode, setRippleMode] = useState(false);
   const [density, setDensity] = useState<TrackDensity>('standard');
   const [snapLineTime, setSnapLineTime] = useState<number | null>(null);
-  const [rulerHoverTime, setRulerHoverTime] = useState<number | null>(null);
   const [openMenu, setOpenMenu] = useState<'addTrack' | 'density' | 'markers' | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; clipId: string } | null>(
     null
@@ -173,7 +188,33 @@ export function TimelinePanel({
     w: number;
     h: number;
   } | null>(null);
-  const [dragHud, setDragHud] = useState<{ x: number; y: number; text: string } | null>(null);
+
+  const updateDragHud = (hud: { x: number; y: number; text: string } | null) => {
+    const el = dragHudRef.current;
+    if (!el) return;
+    if (!hud) {
+      el.style.display = 'none';
+      return;
+    }
+    el.style.display = 'block';
+    el.style.left = `${Math.min(window.innerWidth - 180, Math.max(12, hud.x - 55))}px`;
+    el.style.top = `${Math.max(12, hud.y)}px`;
+    el.textContent = hud.text;
+  };
+
+  const selectedClipIdSet = useMemo(() => new Set(selectedClipIds), [selectedClipIds]);
+  const clipsByTrack = useMemo(() => {
+    const map = new Map<string, TimelineClip[]>();
+    for (const c of activeSequence.clips) {
+      let arr = map.get(c.trackId);
+      if (!arr) {
+        arr = [];
+        map.set(c.trackId, arr);
+      }
+      arr.push(c);
+    }
+    return map;
+  }, [activeSequence.clips]);
 
   const markers = activeSequence.markers || [];
   const timelineSeconds = Math.max(40, Math.ceil(totalDuration + 18));
@@ -424,7 +465,7 @@ export function TimelinePanel({
       }
 
       const delta = nextStart - origStart;
-      setDragHud({
+      updateDragHud({
         x: ev.clientX,
         y: ev.clientY - 34,
         text: `${formatTimecode(nextStart, activeSequence.fps)}  (Δ ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}s)`,
@@ -439,7 +480,7 @@ export function TimelinePanel({
 
     const onUp = () => {
       setSnapLineTime(null);
-      setDragHud(null);
+      updateDragHud(null);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -478,7 +519,7 @@ export function TimelinePanel({
         setSnapLineTime(snapped.snapped ? snapped.time : null);
         const maxDur = maxSource - origTrim;
         const nextDur = clamp(snapped.time - origStart, 0.35, maxDur);
-        setDragHud({
+        updateDragHud({
           x: ev.clientX,
           y: ev.clientY - 34,
           text: `Dur ${formatTimecode(nextDur, activeSequence.fps)}`,
@@ -493,7 +534,7 @@ export function TimelinePanel({
         const nextStart = clamp(snapped.time, minStart, origEnd - 0.35);
         const shift = nextStart - origStart;
         const nextDur = origDur - shift;
-        setDragHud({
+        updateDragHud({
           x: ev.clientX,
           y: ev.clientY - 34,
           text: `In ${formatTimecode(nextStart, activeSequence.fps)} · Dur ${formatTimecode(nextDur, activeSequence.fps)}`,
@@ -513,7 +554,7 @@ export function TimelinePanel({
 
     const onUp = () => {
       setSnapLineTime(null);
-      setDragHud(null);
+      updateDragHud(null);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -552,7 +593,7 @@ export function TimelinePanel({
       const raw = clamp(origFade + dt, 0, maxFade);
       const val = raw < 0.04 ? 0 : Number(raw.toFixed(2));
 
-      setDragHud({
+      updateDragHud({
         x: ev.clientX,
         y: ev.clientY - 34,
         text: `${edge === 'in' ? 'Fade In' : 'Fade Out'}: ${val === 0 ? 'Off' : `${val.toFixed(2)}s`}`,
@@ -600,7 +641,7 @@ export function TimelinePanel({
     };
 
     const onUp = () => {
-      setDragHud(null);
+      updateDragHud(null);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -1071,21 +1112,29 @@ export function TimelinePanel({
           }}
         >
           <div className="timeline-canvas-inner" style={{ width: canvasWidth }}>
-            {/* Timecode Ruler */}
+            {/* Timecode Ruler (Zero-Rerender Direct-DOM Skimmer) */}
             <div
               className="time-ruler"
               onMouseDown={startScrubRuler}
-              onMouseMove={(e) => setRulerHoverTime(clientXToTime(e.clientX))}
-              onMouseLeave={() => setRulerHoverTime(null)}
+              onMouseMove={(e) => {
+                const t = clientXToTime(e.clientX);
+                const x = t * zoom;
+                if (skimmerBadgeRef.current) {
+                  skimmerBadgeRef.current.style.display = 'block';
+                  skimmerBadgeRef.current.style.left = `${Math.max(28, x)}px`;
+                  skimmerBadgeRef.current.textContent = formatTimecode(t, activeSequence.fps);
+                }
+                if (skimmerLineRef.current) {
+                  skimmerLineRef.current.style.display = 'block';
+                  skimmerLineRef.current.style.transform = `translate3d(${x}px, 0, 0)`;
+                }
+              }}
+              onMouseLeave={() => {
+                if (skimmerBadgeRef.current) skimmerBadgeRef.current.style.display = 'none';
+                if (skimmerLineRef.current) skimmerLineRef.current.style.display = 'none';
+              }}
             >
-              {rulerHoverTime !== null && (
-                <div
-                  className="ruler-skimmer-badge"
-                  style={{ left: Math.max(28, rulerHoverTime * zoom) }}
-                >
-                  {formatTimecode(rulerHoverTime, activeSequence.fps)}
-                </div>
-              )}
+              <div ref={skimmerBadgeRef} className="ruler-skimmer-badge" style={{ display: 'none' }} />
               {hasWorkArea && (
                 <div
                   className="work-area-bar"
@@ -1131,7 +1180,7 @@ export function TimelinePanel({
             {/* Track Lanes */}
             {activeSequence.tracks.map((track) => {
               const rowH = TRACK_HEIGHTS[density][track.type];
-              const laneClips = activeSequence.clips.filter((c) => c.trackId === track.id);
+              const laneClips = clipsByTrack.get(track.id) || [];
 
               return (
                 <div
@@ -1152,13 +1201,13 @@ export function TimelinePanel({
                   {laneClips.map((clip) => {
                     const leftPx = clip.startTime * zoom;
                     const widthPx = Math.max(22, clip.duration * zoom);
-                    const isSelected = selectedClipIds.includes(clip.id);
+                    const isSelected = selectedClipIdSet.has(clip.id);
                     const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
-                    const kfTimes = getAllClipKeyframeTimes(clip);
+                    const kfTimes = clip.keyframes ? getAllClipKeyframeTimes(clip) : [];
 
                     const frameW = Math.max(46, Math.round((rowH - 22) * 1.48));
                     const frameCount =
-                      clip.type === 'video' ? Math.max(1, Math.ceil(widthPx / frameW)) : 0;
+                      clip.type === 'video' ? Math.max(1, Math.min(28, Math.ceil(widthPx / frameW))) : 0;
 
                     return (
                       <div
@@ -1229,6 +1278,7 @@ export function TimelinePanel({
                                     key={idx}
                                     src={src}
                                     alt=""
+                                    decoding="async"
                                     className="video-filmstrip-frame"
                                     style={{ width: frameW }}
                                     draggable={false}
@@ -1242,42 +1292,35 @@ export function TimelinePanel({
                                 );
                               })}
 
-                              {/* Embedded video audio waveform strip */}
-                              {media?.waveform && media.waveform.length > 0 && !clip.audio?.muted && (
-                                <div
-                                  style={{
-                                    position: 'absolute',
-                                    left: 0,
-                                    right: 0,
-                                    bottom: 0,
-                                    height: 14,
-                                    background: 'rgba(10, 26, 20, 0.72)',
-                                    display: 'flex',
-                                    alignItems: 'flex-end',
-                                    gap: 1.5,
-                                    padding: '2px 3px',
-                                    pointerEvents: 'none',
-                                  }}
-                                >
-                                  {Array.from({ length: Math.max(12, Math.min(72, Math.floor(widthPx / 4))) }).map(
-                                    (_, wIdx, arr) => {
-                                      const sample =
-                                        media.waveform![Math.floor((wIdx / arr.length) * media.waveform!.length)] ?? 0.3;
-                                      return (
-                                        <span
-                                          key={wIdx}
-                                          style={{
-                                            flex: 1,
-                                            height: `${Math.max(18, Math.round(sample * 100))}%`,
-                                            background: '#5eead4',
-                                            borderRadius: 1,
-                                          }}
-                                        />
-                                      );
-                                    }
-                                  )}
-                                </div>
-                              )}
+                              {/* Embedded video audio waveform strip (Single-path SVG: 98% fewer DOM nodes!) */}
+                              {media?.waveform && media.waveform.length > 0 && !clip.audio?.muted && (() => {
+                                const bars = Math.max(12, Math.min(72, Math.floor(widthPx / 4)));
+                                return (
+                                  <svg
+                                    viewBox={`0 0 ${bars * 4} 100`}
+                                    preserveAspectRatio="none"
+                                    style={{
+                                      position: 'absolute',
+                                      left: 0,
+                                      right: 0,
+                                      bottom: 0,
+                                      width: '100%',
+                                      height: 14,
+                                      background: 'rgba(10, 26, 20, 0.72)',
+                                      pointerEvents: 'none',
+                                      display: 'block',
+                                    }}
+                                  >
+                                    <path
+                                      d={buildWaveformSvgPath(media.waveform, bars)}
+                                      stroke="#5eead4"
+                                      strokeWidth="2.4"
+                                      strokeLinecap="round"
+                                      fill="none"
+                                    />
+                                  </svg>
+                                );
+                              })()}
 
                               {/* Video Transition / Fade Ramp Overlays */}
                               {(clip.transitionIn?.duration ?? 0) > 0.04 && (
@@ -1346,18 +1389,22 @@ export function TimelinePanel({
                             <div className="audio-waveform-wrap" style={{ position: 'relative' }}>
                               {(() => {
                                 const bars = Math.max(10, Math.min(90, Math.floor(widthPx / 3.5)));
-                                const wf = media?.waveform || [];
-                                return Array.from({ length: bars }).map((_, idx) => {
-                                  const wfIdx = wf.length ? Math.floor((idx / bars) * wf.length) : 0;
-                                  const amp = wf[wfIdx] ?? 0.35 + ((idx * 17) % 10) / 16;
-                                  return (
-                                    <span
-                                      key={idx}
-                                      className="audio-wave-bar"
-                                      style={{ height: `${Math.max(14, Math.round(amp * 92))}%` }}
+                                return (
+                                  <svg
+                                    viewBox={`0 0 ${bars * 4} 100`}
+                                    preserveAspectRatio="none"
+                                    style={{ width: '100%', height: '100%', display: 'block', pointerEvents: 'none' }}
+                                  >
+                                    <path
+                                      d={buildWaveformSvgPath(media?.waveform, bars)}
+                                      stroke="#45d19e"
+                                      strokeWidth="2.3"
+                                      strokeLinecap="round"
+                                      fill="none"
+                                      opacity="0.88"
                                     />
-                                  );
-                                });
+                                  </svg>
+                                );
                               })()}
 
                               {/* Interactive Audio Fade In / Fade Out SVG Envelopes */}
@@ -1460,9 +1507,11 @@ export function TimelinePanel({
               <div className="snap-indicator-line" style={{ left: snapLineTime * zoom }} />
             )}
 
-            {rulerHoverTime !== null && (
-              <div className="ruler-skimmer-line" style={{ left: rulerHoverTime * zoom }} />
-            )}
+            <div
+              ref={skimmerLineRef}
+              className="ruler-skimmer-line"
+              style={{ left: 0, display: 'none' }}
+            />
 
             {/* GPU-Composited 60fps Playhead */}
             <div
@@ -1476,17 +1525,7 @@ export function TimelinePanel({
         </div>
       </div>
 
-      {dragHud && (
-        <div
-          className="clip-drag-hud"
-          style={{
-            left: Math.min(window.innerWidth - 180, Math.max(12, dragHud.x - 55)),
-            top: Math.max(12, dragHud.y),
-          }}
-        >
-          {dragHud.text}
-        </div>
-      )}
+      <div ref={dragHudRef} className="clip-drag-hud" style={{ display: 'none' }} />
 
       {/* Right-Click Clip Context Menu */}
       {contextMenu && (() => {
