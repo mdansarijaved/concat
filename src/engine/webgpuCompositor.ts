@@ -209,7 +209,7 @@ struct GradeUniforms {
   gammaGuide: vec4<f32>,
   gainInvW: vec4<f32>,
   texelInfo: vec4<f32>, // invH, width, height, splitCompareX
-  curveInfo: vec4<f32>, // x: curveStrength (0..1), yzw: pad
+  curveInfo: vec4<f32>, // x: curveStrength (0..1), y: lut3dStrength (0..1), z: lut3dSize, w: pad
   fx0: vec4<f32>, // pixelate, posterize, glitch, fisheye
   fx1: vec4<f32>, // halftone, specialMode (0..12), specialStrength, letterbox
 };
@@ -218,6 +218,7 @@ struct GradeUniforms {
 @group(0) @binding(1) var sceneSampler: sampler;
 @group(0) @binding(2) var sceneTex: texture_2d<f32>;
 @group(0) @binding(3) var curveLutTex: texture_2d<f32>;
+@group(0) @binding(4) var lut3dTex: texture_2d<f32>;
 
 struct VSOut {
   @builtin(position) pos: vec4<f32>,
@@ -484,6 +485,25 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     rgb = mix(rgb, vec3<f32>(cr, cg, cb), cStrength);
   }
 
+  // Real-Time GPU 3D .cube LUT Trilinear Sampler (packed N*N x N slice strip)
+  let lutStr = g.curveInfo.y;
+  let lutN = g.curveInfo.z;
+  if (lutStr > 0.005 && lutN >= 2.0) {
+    let cl3 = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let maxIdx = lutN - 1.0;
+    let bCoord = cl3.b * maxIdx;
+    let b0 = floor(bCoord);
+    let b1 = min(b0 + 1.0, maxIdx);
+    let bFrac = bCoord - b0;
+    let invW = 1.0 / (lutN * lutN);
+    let v = (0.5 + cl3.g * maxIdx) / lutN;
+    let u0 = (b0 * lutN + 0.5 + cl3.r * maxIdx) * invW;
+    let u1 = (b1 * lutN + 0.5 + cl3.r * maxIdx) * invW;
+    let lutC0 = textureSampleLevel(lut3dTex, sceneSampler, vec2<f32>(u0, v), 0.0).rgb;
+    let lutC1 = textureSampleLevel(lut3dTex, sceneSampler, vec2<f32>(u1, v), 0.0).rgb;
+    rgb = mix(rgb, mix(lutC0, lutC1, bFrac), lutStr);
+  }
+
   // Special Creative Color/Optical Modes (Thermal, Night Vision, Infrared, X-Ray, Solarize)
   if (mode == 1 && ms > 0.01) {
     let tLum = clamp(dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
@@ -619,7 +639,10 @@ export class HybridCompositor {
   private layerUniformPool: GPUBuffer[] = [];
   private sceneTexture: GPUTexture | null = null;
   private curveLutTexture: GPUTexture | null = null;
+  private lut3dTexture: GPUTexture | null = null;
+  private lut3dTexSize = 0;
   private lastCurveHash = '';
+  private lastLut3dHash = '';
   private sceneWidth = 0;
   private sceneHeight = 0;
   private imageTexCache = new Map<string, CachedGpuTexture>();
@@ -779,6 +802,13 @@ export class HybridCompositor {
       format: 'rgba8unorm',
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
+    this.lut3dTexture = device.createTexture({
+      label: 'CubeLut3DStrip',
+      size: [4, 2],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    this.lut3dTexSize = 2;
 
     this.layerUniformPool = [];
     for (let i = 0; i < 16; i++) {
@@ -1014,6 +1044,30 @@ export class HybridCompositor {
       this.lastCurveHash = grade.curveHash;
     }
 
+    // Upload 3D .cube LUT packed strip only when active LUT changes
+    if (this.lastLut3dHash !== grade.lut3dHash || this.lut3dTexSize !== grade.lut3dSize) {
+      const n = Math.max(2, grade.lut3dSize);
+      const texW = n * n;
+      const texH = n;
+      if (!this.lut3dTexture || this.lut3dTexSize !== n) {
+        this.lut3dTexture?.destroy();
+        this.lut3dTexture = device.createTexture({
+          label: `CubeLut3D_${n}`,
+          size: [texW, texH],
+          format: 'rgba8unorm',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+        this.lut3dTexSize = n;
+      }
+      device.queue.writeTexture(
+        { texture: this.lut3dTexture },
+        grade.lut3dData,
+        { bytesPerRow: texW * 4, rowsPerImage: texH },
+        [texW, texH, 1]
+      );
+      this.lastLut3dHash = grade.lut3dHash;
+    }
+
     const visibleTrackIds = new Set(sequence.tracks.filter((t) => !t.hidden).map((t) => t.id));
     const trackOrder = new Map<string, number>();
     sequence.tracks.forEach((t, idx) => trackOrder.set(t.id, idx));
@@ -1196,7 +1250,7 @@ export class HybridCompositor {
       grade.gamma[0], grade.gamma[1], grade.gamma[2], options?.safeGuides ? 1 : 0,
       grade.gain[0], grade.gain[1], grade.gain[2], 1 / Math.max(1, width),
       1 / Math.max(1, height), width, height, options?.splitCompare ? (options.splitPosition ?? 0.5) : 0.0,
-      grade.curveStrength, 0, 0, 0,
+      grade.curveStrength, grade.lut3dStrength, grade.lut3dSize, 0,
       grade.pixelate, grade.posterize, grade.glitch, grade.fisheye,
       grade.halftone, grade.specialMode, grade.specialStrength, grade.letterbox,
     ]);
@@ -1221,6 +1275,7 @@ export class HybridCompositor {
         { binding: 1, resource: sampler },
         { binding: 2, resource: this.sceneTexture.createView() },
         { binding: 3, resource: this.curveLutTexture.createView() },
+        { binding: 4, resource: this.lut3dTexture!.createView() },
       ],
     });
     finalPass.setPipeline(this.postGradePipeline!);
@@ -1271,6 +1326,7 @@ export class HybridCompositor {
     this.webgl2 = null;
     this.sceneTexture?.destroy();
     this.curveLutTexture?.destroy();
+    this.lut3dTexture?.destroy();
     this.imageTexCache.forEach((v) => v.texture.destroy());
     this.imageTexCache.clear();
     this.textTexCache.forEach((v) => v.texture.destroy());

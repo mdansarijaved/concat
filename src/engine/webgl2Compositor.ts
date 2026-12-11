@@ -111,6 +111,8 @@ precision highp float;
 
 uniform sampler2D u_scene;
 uniform sampler2D u_curveLut;
+uniform sampler2D u_lut3d;
+uniform vec2 u_lut3dInfo; // x: strength (0..1), y: size (2..33)
 uniform vec4 u_p0; // brightness, contrast, saturation, vibrance
 uniform vec4 u_p1; // exposure, temperature, tint, highlights
 uniform vec4 u_p2; // shadows, sharpen, chromatic, blurPx
@@ -364,6 +366,24 @@ void main() {
     rgb = mix(rgb, vec3(cr, cg, cb), u_curveStrength);
   }
 
+  // Real-Time GPU 3D .cube LUT Trilinear Sampler
+  if (u_lut3dInfo.x > 0.005 && u_lut3dInfo.y >= 2.0) {
+    float lutN = u_lut3dInfo.y;
+    vec3 cl3 = clamp(rgb, vec3(0.0), vec3(1.0));
+    float maxIdx = lutN - 1.0;
+    float bCoord = cl3.b * maxIdx;
+    float b0 = floor(bCoord);
+    float b1 = min(b0 + 1.0, maxIdx);
+    float bFrac = bCoord - b0;
+    float invW = 1.0 / (lutN * lutN);
+    float v = (0.5 + cl3.g * maxIdx) / lutN;
+    float u0 = (b0 * lutN + 0.5 + cl3.r * maxIdx) * invW;
+    float u1 = (b1 * lutN + 0.5 + cl3.r * maxIdx) * invW;
+    vec3 lutC0 = texture(u_lut3d, vec2(u0, v)).rgb;
+    vec3 lutC1 = texture(u_lut3d, vec2(u1, v)).rgb;
+    rgb = mix(rgb, mix(lutC0, lutC1, bFrac), u_lut3dInfo.x);
+  }
+
   // Special Creative Modes
   if (mode == 1 && ms > 0.01) {
     float tLum = clamp(dot(rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
@@ -483,7 +503,9 @@ export class WebGL2Compositor {
   private sceneFbo: WebGLFramebuffer | null = null;
   private sceneTex: WebGLTexture | null = null;
   private curveLutTex: WebGLTexture | null = null;
+  private lut3dTex: WebGLTexture | null = null;
   private lastCurveHash = '';
+  private lastLut3dHash = '';
   private sceneW = 0;
   private sceneH = 0;
 
@@ -547,6 +569,7 @@ export class WebGL2Compositor {
 
     if (this.sceneTex) gl.deleteTexture(this.sceneTex);
     if (this.curveLutTex) gl.deleteTexture(this.curveLutTex);
+    if (this.lut3dTex) gl.deleteTexture(this.lut3dTex);
     if (this.sceneFbo) gl.deleteFramebuffer(this.sceneFbo);
 
     const tex = gl.createTexture()!;
@@ -867,6 +890,21 @@ export class WebGL2Compositor {
       this.lastCurveHash = grade.curveHash;
     }
 
+    if (!this.lut3dTex) {
+      this.lut3dTex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, this.lut3dTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    if (this.lastLut3dHash !== grade.lut3dHash) {
+      const n = Math.max(2, grade.lut3dSize);
+      gl.bindTexture(gl.TEXTURE_2D, this.lut3dTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, n * n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, grade.lut3dData);
+      this.lastLut3dHash = grade.lut3dHash;
+    }
+
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.BLEND);
     gl.useProgram(this.postProg);
@@ -876,6 +914,10 @@ export class WebGL2Compositor {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.curveLutTex);
     gl.uniform1i(gl.getUniformLocation(this.postProg, 'u_curveLut'), 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.lut3dTex);
+    gl.uniform1i(gl.getUniformLocation(this.postProg, 'u_lut3d'), 2);
+    gl.uniform2f(gl.getUniformLocation(this.postProg, 'u_lut3dInfo'), grade.lut3dStrength, grade.lut3dSize);
     gl.uniform1f(gl.getUniformLocation(this.postProg, 'u_curveStrength'), grade.curveStrength);
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_p0'), grade.brightness, grade.contrast, grade.saturation, grade.vibrance);
     gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_p1'), grade.exposure, grade.temperature, grade.tint, grade.highlights);
@@ -924,6 +966,7 @@ export class WebGL2Compositor {
     const gl = this.gl;
     if (this.sceneTex) gl.deleteTexture(this.sceneTex);
     if (this.curveLutTex) gl.deleteTexture(this.curveLutTex);
+    if (this.lut3dTex) gl.deleteTexture(this.lut3dTex);
     if (this.sceneFbo) gl.deleteFramebuffer(this.sceneFbo);
     this.mediaTexCache.forEach((v) => gl.deleteTexture(v.tex));
     this.mediaTexCache.clear();

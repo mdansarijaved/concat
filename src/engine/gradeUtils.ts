@@ -2,6 +2,13 @@ import { EffectProps, SpecialFxMode, TimelineClip } from '../types/editor';
 import { clamp } from '../utils/timecode';
 import { evaluateClipEffectIntensity } from './keyframes';
 import { buildCombinedCurveLutRGBA, isIdentityCurves, ToneCurves } from './toneCurve';
+import {
+  CubeLutData,
+  IDENTITY_3D_LUT,
+  resolveCubeLut,
+  samplePackedLut3D,
+  serializeCubeLut,
+} from './cubeLut';
 
 export const SPECIAL_FX_MODE_INDEX: Record<SpecialFxMode, number> = {
   none: 0,
@@ -50,6 +57,10 @@ export interface AggregatedGrade {
   curveLut: Uint8Array; // 256*4 RGBA8
   curveStrength: number; // 0..1
   curveHash: string;
+  lut3dData: Uint8Array; // (size*size) * size * 4 RGBA8
+  lut3dSize: number; // 2..33
+  lut3dStrength: number; // 0..1
+  lut3dHash: string;
 }
 
 const IDENTITY_LUT = buildCombinedCurveLutRGBA();
@@ -89,10 +100,16 @@ export function aggregateEffectsAtTime(
     curveLut: IDENTITY_LUT,
     curveStrength: 0,
     curveHash: 'id',
+    lut3dData: IDENTITY_3D_LUT.rgbaData,
+    lut3dSize: IDENTITY_3D_LUT.size,
+    lut3dStrength: 0,
+    lut3dHash: IDENTITY_3D_LUT.hash,
   };
 
   let activeCurves: ToneCurves | undefined;
   let activeCurveIntensity = 0;
+  let activeLut3d: CubeLutData | null = null;
+  let activeLut3dStrength = 0;
 
   for (const clip of clips) {
     if (!clip.effect) continue;
@@ -153,6 +170,13 @@ export function aggregateEffectsAtTime(
       activeCurves = fx.curves;
       activeCurveIntensity = k;
     }
+    if (fx.lut3d && fx.lut3d.id && fx.lut3d.id !== 'none' && (fx.lut3d.strength ?? 100) > 0) {
+      const resolved = resolveCubeLut(fx.lut3d.id, fx.lut3d.customCube, fx.lut3d.name);
+      if (resolved) {
+        activeLut3d = resolved;
+        activeLut3dStrength = clamp((fx.lut3d.strength / 100) * k, 0, 1);
+      }
+    }
   }
 
   out.fisheye = clamp(out.fisheye, -1, 1);
@@ -161,6 +185,13 @@ export function aggregateEffectsAtTime(
     out.curveLut = buildCombinedCurveLutRGBA(activeCurves);
     out.curveStrength = activeCurveIntensity;
     out.curveHash = JSON.stringify(activeCurves);
+  }
+
+  if (activeLut3d && activeLut3dStrength > 0.005) {
+    out.lut3dData = activeLut3d.rgbaData;
+    out.lut3dSize = activeLut3d.size;
+    out.lut3dStrength = activeLut3dStrength;
+    out.lut3dHash = activeLut3d.hash;
   }
 
   return out;
@@ -459,6 +490,14 @@ export function applyGradeToPixelBuffer(
       b = b + (cb - b) * cs;
     }
 
+    // 3D .cube LUT Trilinear Transform
+    if (g.lut3dStrength > 0.005 && g.lut3dSize >= 2) {
+      const [lr, lg, lb] = samplePackedLut3D(g.lut3dData, g.lut3dSize, r, gr, b);
+      r = r + (lr - r) * g.lut3dStrength;
+      gr = gr + (lg - gr) * g.lut3dStrength;
+      b = b + (lb - b) * g.lut3dStrength;
+    }
+
     // Special Tonal Modes (Thermal, Night Vision, Infrared, X-Ray, Solarize)
     if (mode === 1 && ms > 0.01) {
       const lum = clamp(0.2126 * r + 0.7152 * gr + 0.0722 * b, 0, 1);
@@ -568,4 +607,25 @@ export function applyGradeToPixelBuffer(
     data[i + 1] = clamp(Math.round(gr * 255), 0, 255);
     data[i + 2] = clamp(Math.round(b * 255), 0, 255);
   }
+}
+
+/**
+ * DaVinci Resolve-style "Generate 3D LUT": bakes the current color grade (wheels, curves,
+ * exposure, contrast, temp/tint, saturation, vibrance, active 3D LUT) into a portable 33^3 .cube file.
+ */
+export function exportGradeAsCubeLut(
+  clip: TimelineClip,
+  currentTime: number,
+  size = 33
+): string {
+  const grade = aggregateEffectsAtTime([clip], currentTime);
+  const pixel = new Uint8ClampedArray(4);
+  return serializeCubeLut(clip.name || clip.effect?.label || 'Concat Grade', size, (r, g, b) => {
+    pixel[0] = Math.round(r * 255);
+    pixel[1] = Math.round(g * 255);
+    pixel[2] = Math.round(b * 255);
+    pixel[3] = 255;
+    applyGradeToPixelBuffer(pixel, grade);
+    return [pixel[0] / 255, pixel[1] / 255, pixel[2] / 255];
+  });
 }

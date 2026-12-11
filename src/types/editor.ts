@@ -128,6 +128,13 @@ export interface TransformProps {
   crop?: CropProps;
 }
 
+export interface Lut3DProps {
+  id: string; // builtin id (e.g. 'kodak-2383-d65') or custom hash id
+  name: string;
+  strength: number; // 0..100
+  customCube?: string; // optional raw .cube content for persistence on custom LUTs
+}
+
 export interface EffectProps {
   preset: EffectPresetId;
   label: string;
@@ -160,6 +167,7 @@ export interface EffectProps {
   gamma?: [number, number, number]; // -0.5..0.5 RGB
   gain?: [number, number, number]; // -0.5..0.5 RGB
   curves?: ToneCurves;
+  lut3d?: Lut3DProps;
 }
 
 export interface AudioEqProps {

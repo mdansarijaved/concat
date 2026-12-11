@@ -8,10 +8,12 @@ import {
   ChevronDown,
   ChevronRight,
   Diamond,
+  Download,
   FlipHorizontal2,
   FlipVertical2,
   ListFilter,
   RotateCcw,
+  Upload,
 } from 'lucide-react';
 import {
   AnimatableProp,
@@ -39,6 +41,8 @@ import {
 import { clamp, uid } from '../utils/timecode';
 import { StudioSelect } from './StudioSelect';
 import { ColorWheelControl, LiveHistogramScope, ToneCurveEditor } from './ColorScopePanel';
+import { BUILTIN_3D_LUTS, parseCubeLut } from '../engine/cubeLut';
+import { exportGradeAsCubeLut } from '../engine/gradeUtils';
 
 interface InspectorPanelProps {
   selectedClip: TimelineClip | null;
@@ -128,6 +132,8 @@ export function InspectorPanel({
   const [typoOpen, setTypoOpen] = useState(true);
   const [extraOpen, setExtraOpen] = useState(true);
   const [wheelsOpen, setWheelsOpen] = useState(true);
+  const [lutOpen, setLutOpen] = useState(true);
+  const [lutError, setLutError] = useState<string | null>(null);
   const [curvesOpen, setCurvesOpen] = useState(true);
   const [opticalOpen, setOpticalOpen] = useState(true);
   const [cropOpen, setCropOpen] = useState(false);
@@ -766,6 +772,142 @@ export function InspectorPanel({
                   <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>{Math.round(evalIntensity)}%</span>
                 </div>
               </div>
+
+              <div style={{ height: 1, background: 'var(--border-panel)', margin: '2px 0' }} />
+              <button className="inspector-section-toggle" onClick={() => setLutOpen((v) => !v)}>
+                <span>3D LUT (.cube)</span>
+                {lutOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
+              </button>
+              {lutOpen && (() => {
+                const activeLut = fx.lut3d;
+                const isCustomLut = Boolean(activeLut && !BUILTIN_3D_LUTS.some((b) => b.id === activeLut.id));
+                const lutOptions = [
+                  { value: 'none', label: 'None (Bypass)' },
+                  ...BUILTIN_3D_LUTS.map((b) => ({ value: b.id, label: b.title })),
+                  ...(isCustomLut && activeLut ? [{ value: activeLut.id, label: `${activeLut.name} (.cube)` }] : []),
+                ];
+
+                const handleImportCube = async (file: File) => {
+                  try {
+                    setLutError(null);
+                    const text = await file.text();
+                    const parsed = parseCubeLut(text, file.name.replace(/\.cube$/i, ''));
+                    patchFx({
+                      lut3d: {
+                        id: parsed.id,
+                        name: parsed.title,
+                        strength: activeLut?.strength ?? 85,
+                        // Persist small LUTs cleanly in project JSON; large >250KB files stay hot in runtime registry
+                        customCube: text.length <= 260_000 ? text : undefined,
+                      },
+                    });
+                  } catch (err) {
+                    setLutError(err instanceof Error ? err.message : 'Invalid .cube file');
+                  }
+                };
+
+                const handleExportCube = () => {
+                  const cubeText = exportGradeAsCubeLut(selectedClip, currentTime, 33);
+                  const blob = new Blob([cubeText], { type: 'text/plain;charset=utf-8' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  const safeName = (selectedClip.name || fx.label || 'concat-grade')
+                    .toLowerCase()
+                    .replace(/[^a-z0-9-_]+/g, '-');
+                  a.download = `${safeName}-33.cube`;
+                  a.click();
+                  setTimeout(() => URL.revokeObjectURL(url), 1500);
+                };
+
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '2px 0 4px' }}>
+                    <div className="prop-row">
+                      <span className="prop-label">3D Cube</span>
+                      <div className="prop-control">
+                        <StudioSelect
+                          ariaLabel="3D LUT Selection"
+                          value={activeLut?.id || 'none'}
+                          options={lutOptions}
+                          onChange={(val) => {
+                            setLutError(null);
+                            if (val === 'none') {
+                              patchFx({ lut3d: undefined });
+                              return;
+                            }
+                            const found = BUILTIN_3D_LUTS.find((b) => b.id === val);
+                            patchFx({
+                              lut3d: {
+                                id: val,
+                                name: found?.title || activeLut?.name || val,
+                                strength: activeLut?.strength ?? 85,
+                                customCube: found ? undefined : activeLut?.customCube,
+                              },
+                            });
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {activeLut && activeLut.id !== 'none' && (
+                      <div className="prop-row">
+                        <span className="prop-label">LUT Mix</span>
+                        <div className="prop-control">
+                          <input
+                            type="range"
+                            className="studio-range"
+                            min={0}
+                            max={100}
+                            value={Math.round(activeLut.strength ?? 85)}
+                            title="Double-click to reset to 100%"
+                            onDoubleClick={() => patchFx({ lut3d: { ...activeLut, strength: 100 } })}
+                            onChange={(e) =>
+                              patchFx({ lut3d: { ...activeLut, strength: Number(e.target.value) } }, false)
+                            }
+                          />
+                          <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
+                            {Math.round(activeLut.strength ?? 85)}%
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      <label
+                        className="anim-preset-chip"
+                        style={{ justifyContent: 'center', cursor: 'pointer', padding: '5px 8px' }}
+                        title="Import any Adobe/Iridas 3D or 1D .cube LUT file"
+                      >
+                        <Upload size={11} />
+                        <span>Import .cube</span>
+                        <input
+                          type="file"
+                          accept=".cube,text/plain"
+                          style={{ display: 'none' }}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void handleImportCube(f);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="anim-preset-chip"
+                        style={{ justifyContent: 'center', padding: '5px 8px' }}
+                        title="Bake current color grade into a 33×33×33 .cube LUT for DaVinci Resolve, Premiere & Photoshop"
+                        onClick={handleExportCube}
+                      >
+                        <Download size={11} />
+                        <span>Export .cube</span>
+                      </button>
+                    </div>
+                    {lutError && (
+                      <div style={{ fontSize: 10.5, color: '#f87171', lineHeight: 1.3 }}>{lutError}</div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div style={{ height: 1, background: 'var(--border-panel)', margin: '2px 0' }} />
               <button className="inspector-section-toggle" onClick={() => setWheelsOpen((v) => !v)}>
