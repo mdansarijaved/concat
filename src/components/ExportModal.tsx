@@ -4,9 +4,18 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Cpu, Download, Film, Loader2, X } from 'lucide-react';
 import { MediaItem, Sequence } from '../types/editor';
 import { HybridCompositor } from '../engine/webgpuCompositor';
-import { audioEngine } from '../utils/audioEngine';
 import { formatTimecode } from '../utils/timecode';
 import { StudioSelect } from './StudioSelect';
+import {
+  BitrateProfile,
+  STUDIO_FPS_OPTIONS,
+  STUDIO_RESOLUTION_PRESETS,
+  buildExportResolutionOptions,
+  clampEvenDimension,
+  computeExportBitrate,
+  formatMbps,
+} from '../data/resolutionPresets';
+import { exportTimelineToVideo } from '../utils/mp4Exporter';
 
 interface ExportModalProps {
   projectName: string;
@@ -31,20 +40,31 @@ export function ExportModal({
     sequence.outPoint > sequence.inPoint;
 
   const [fileName, setFileName] = useState(projectName || 'ProjectOne');
-  const [resolution, setResolution] = useState<'720p' | '1080p' | '4k'>('4k');
+  const [resPreset, setResPreset] = useState<string>('match');
+  const [customWidth, setCustomWidth] = useState<number>(sequence.width || 3840);
+  const [customHeight, setCustomHeight] = useState<number>(sequence.height || 2160);
   const [fps, setFps] = useState<number>(sequence.fps || 60);
-  const [bitrateProfile, setBitrateProfile] = useState<'master' | 'high' | 'balanced'>('master');
+  const [bitrateProfile, setBitrateProfile] = useState<BitrateProfile>('master');
   const [rangeMode, setRangeMode] = useState<'full' | 'workarea'>(hasWorkArea ? 'workarea' : 'full');
   const [includeAudio, setIncludeAudio] = useState(true);
 
   const [status, setStatus] = useState<'idle' | 'rendering' | 'done' | 'error'>('idle');
   const [progress, setProgress] = useState(0);
-  const [renderMeta, setRenderMeta] = useState<{ backend: string; frame: number; totalFrames: number }>({
+  const [renderMeta, setRenderMeta] = useState<{
+    backend: string;
+    frame: number;
+    totalFrames: number;
+    codecLabel: string;
+    phase: string;
+  }>({
     backend: 'WebGPU',
     frame: 0,
     totalFrames: 0,
+    codecLabel: 'H.264 MP4',
+    phase: 'Encoding MP4',
   });
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
+  const [downloadExt, setDownloadExt] = useState<'mp4' | 'webm'>('mp4');
   const [fileSizeMb, setFileSizeMb] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -56,33 +76,49 @@ export function ExportModal({
   const exportDuration = Math.max(0.5, exportEnd - exportStart);
 
   const getExportDims = () => {
-    const aspect = sequence.width / Math.max(1, sequence.height);
-    const baseH = resolution === '4k' ? 2160 : resolution === '1080p' ? 1080 : 720;
-    if (aspect >= 1) {
-      return { w: Math.round(baseH * aspect), h: baseH };
+    if (resPreset === 'match') {
+      return {
+        w: clampEvenDimension(sequence.width || 3840),
+        h: clampEvenDimension(sequence.height || 2160),
+      };
     }
-    return { w: baseH, h: Math.round(baseH / aspect) };
+    if (resPreset === 'custom') {
+      return {
+        w: clampEvenDimension(customWidth),
+        h: clampEvenDimension(customHeight),
+      };
+    }
+    const found = STUDIO_RESOLUTION_PRESETS.find((p) => p.id === resPreset);
+    if (found) {
+      return { w: found.width, h: found.height };
+    }
+    return {
+      w: clampEvenDimension(sequence.width || 3840),
+      h: clampEvenDimension(sequence.height || 2160),
+    };
   };
 
-  const getBitrate = () => {
-    const base = resolution === '4k' ? 35_000_000 : resolution === '1080p' ? 14_000_000 : 6_000_000;
-    if (bitrateProfile === 'master') return base;
-    if (bitrateProfile === 'high') return Math.round(base * 0.65);
-    return Math.round(base * 0.4);
-  };
+  const dims = getExportDims();
+  const masterBitrate = computeExportBitrate(dims.w, dims.h, fps, 'master');
+  const highBitrate = computeExportBitrate(dims.w, dims.h, fps, 'high');
+  const balancedBitrate = computeExportBitrate(dims.w, dims.h, fps, 'balanced');
+  const selectedBitrate = computeExportBitrate(dims.w, dims.h, fps, bitrateProfile);
 
   const handleStartExport = async () => {
     setStatus('rendering');
     setProgress(0);
     setErrorMsg(null);
     setFileSizeMb(null);
+    if (downloadUrl) {
+      URL.revokeObjectURL(downloadUrl);
+      setDownloadUrl(null);
+    }
     abortRef.current = false;
 
     let compositor: HybridCompositor | null = null;
-    let audioMix: { stream: MediaStream; stop: () => void } | null = null;
 
     try {
-      const { w, h } = getExportDims();
+      const { w, h } = dims;
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
@@ -97,117 +133,77 @@ export function ExportModal({
 
       compositor = new HybridCompositor(canvas);
       const { backend } = await compositor.init(true);
+      const backendLabel =
+        backend === 'webgpu'
+          ? 'WebGPU WGSL'
+          : backend === 'webgl2'
+          ? 'WebGL2 GPU'
+          : 'Canvas 2D';
 
-      if (typeof MediaRecorder === 'undefined') {
-        throw new Error('MediaRecorder is not supported in this browser.');
-      }
+      const durationToRender = Math.min(exportDuration, 180);
+      const renderEnd = exportStart + durationToRender;
+      const expectedTotalFrames = Math.max(1, Math.round(durationToRender * fps));
 
-      const videoStream = canvas.captureStream(fps);
-      const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
-
-      if (includeAudio) {
-        audioMix = audioEngine.createExportAudioMix(sequence, exportStart, exportEnd, mediaMap);
-        if (audioMix) {
-          tracks.push(...audioMix.stream.getAudioTracks());
-        }
-      }
-
-      const combinedStream = new MediaStream(tracks);
-
-      const candidates = [
-        { mime: 'video/mp4;codecs=avc3.42E01E,mp4a.40.2', ext: 'mp4' },
-        { mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
-        { mime: 'video/webm;codecs=vp9,opus', ext: 'webm' },
-        { mime: 'video/webm;codecs=vp9', ext: 'webm' },
-        { mime: 'video/webm;codecs=vp8', ext: 'webm' },
-        { mime: 'video/webm', ext: 'webm' },
-      ];
-      const chosen = candidates.find((c) => MediaRecorder.isTypeSupported(c.mime)) || {
-        mime: 'video/webm',
-        ext: 'webm',
-      };
-
-      const recorder = new MediaRecorder(combinedStream, {
-        mimeType: chosen.mime,
-        videoBitsPerSecond: getBitrate(),
-      });
-
-      const chunks: BlobPart[] = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-      };
-
-      const donePromise = new Promise<Blob>((resolve) => {
-        recorder.onstop = () => resolve(new Blob(chunks, { type: chosen.mime }));
-      });
-
-      const durationToRender = Math.min(exportDuration, 60);
-      const totalFrames = Math.max(1, Math.round(durationToRender * fps));
       setRenderMeta({
-        backend:
-          backend === 'webgpu'
-            ? 'WebGPU WGSL'
-            : backend === 'webgl2'
-            ? 'WebGL2 GPU'
-            : 'Canvas 2D',
+        backend: backendLabel,
         frame: 0,
-        totalFrames,
+        totalFrames: expectedTotalFrames,
+        codecLabel: 'H.264 / AAC MP4',
+        phase: 'Preparing',
       });
 
-      // Prime video elements to frame 0 of export range before starting recorder
-      compositor.render(w, h, sequence, exportStart, mediaMap, { isPlaying: false });
-      await new Promise((r) => window.setTimeout(r, 180));
-
-      recorder.start();
-      const startWall = performance.now();
-
-      await new Promise<void>((resolve) => {
-        const tick = () => {
-          if (abortRef.current || !compositor) {
-            resolve();
-            return;
-          }
-          const elapsedSec = (performance.now() - startWall) / 1000;
-          const seqTime = exportStart + elapsedSec;
-          if (elapsedSec >= durationToRender) {
-            // Render a crisp midpoint thumbnail frame in the preview monitor when done
-            compositor.render(w, h, sequence, exportStart + durationToRender * 0.45, mediaMap);
-            setProgress(100);
-            setRenderMeta((m) => ({ ...m, frame: totalFrames }));
-            resolve();
-            return;
-          }
-          compositor.render(w, h, sequence, seqTime, mediaMap, { isPlaying: true });
-          const curFrame = Math.min(totalFrames, Math.round(elapsedSec * fps));
-          setProgress(Math.min(99, Math.round((elapsedSec / durationToRender) * 100)));
-          setRenderMeta((m) => ({ ...m, frame: curFrame }));
-          requestAnimationFrame(tick);
-        };
-        requestAnimationFrame(tick);
+      const result = await exportTimelineToVideo({
+        compositor,
+        sequence,
+        mediaMap,
+        width: w,
+        height: h,
+        fps,
+        bitrate: selectedBitrate,
+        startTime: exportStart,
+        endTime: renderEnd,
+        includeAudio,
+        canvas,
+        shouldAbort: () => abortRef.current,
+        onProgress: (frame, totalFrames, phase) => {
+          setProgress(Math.min(100, Math.round((frame / Math.max(1, totalFrames)) * 100)));
+          setRenderMeta((m) => ({
+            ...m,
+            frame,
+            totalFrames,
+            phase,
+          }));
+        },
       });
 
-      recorder.stop();
-      audioMix?.stop();
-      const blob = await donePromise;
+      // Render crisp midpoint preview thumbnail before closing compositor
+      compositor.render(w, h, sequence, exportStart + durationToRender * 0.45, mediaMap, { isPlaying: false });
       compositor.dispose();
+      compositor = null;
 
       if (abortRef.current) {
         setStatus('idle');
         return;
       }
 
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(result.blob);
       setDownloadUrl(url);
-      setFileSizeMb(`${(blob.size / (1024 * 1024)).toFixed(2)} MB`);
+      setDownloadExt(result.ext);
+      setFileSizeMb(`${(result.blob.size / (1024 * 1024)).toFixed(2)} MB`);
+      setRenderMeta((m) => ({ ...m, codecLabel: result.codecLabel }));
       setStatus('done');
 
+      const safeBaseName = fileName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'ProjectOne';
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${fileName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'ProjectOne'}.${chosen.ext}`;
+      a.download = `${safeBaseName}.${result.ext}`;
       a.click();
     } catch (err) {
-      audioMix?.stop();
       compositor?.dispose();
+      if (abortRef.current) {
+        setStatus('idle');
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : 'Export failed');
       setStatus('error');
     }
@@ -229,7 +225,8 @@ export function ExportModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const dims = getExportDims();
+  const safeBaseName = fileName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'ProjectOne';
+  const resolutionOptions = buildExportResolutionOptions(sequence.width || 3840, sequence.height || 2160);
 
   return (
     <div className="modal-backdrop" onClick={handleClose}>
@@ -255,7 +252,7 @@ export function ExportModal({
             style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}
           >
             <Film size={15} color="#f0f0f0" />
-            <span>Export 4K60 Master</span>
+            <span>Export Master · {dims.w} × {dims.h} MP4</span>
           </div>
           <button className="icon-btn" onClick={handleClose}>
             <X size={15} />
@@ -292,17 +289,57 @@ export function ExportModal({
             <div style={{ width: 240 }}>
               <StudioSelect
                 ariaLabel="Export resolution"
-                value={resolution}
+                value={resPreset}
                 disabled={status === 'rendering'}
-                options={[
-                  { value: '4k', label: '4K UHD (3840 × 2160)' },
-                  { value: '1080p', label: '1080p Full HD (1920 × 1080)' },
-                  { value: '720p', label: '720p HD (1280 × 720)' },
-                ]}
-                onChange={(val) => setResolution(val as '720p' | '1080p' | '4k')}
+                options={resolutionOptions}
+                onChange={(val) => {
+                  setResPreset(val);
+                  if (val !== 'custom') {
+                    const matched = STUDIO_RESOLUTION_PRESETS.find((p) => p.id === val);
+                    if (matched) {
+                      setCustomWidth(matched.width);
+                      setCustomHeight(matched.height);
+                    }
+                  }
+                }}
               />
             </div>
           </div>
+
+          {resPreset === 'custom' && (
+            <div className="prop-row">
+              <span className="prop-label">Custom Size</span>
+              <div style={{ width: 240, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input
+                  type="number"
+                  aria-label="Custom export width"
+                  className="studio-num-input"
+                  style={{ width: '100%' }}
+                  min={128}
+                  max={8192}
+                  step={2}
+                  disabled={status === 'rendering'}
+                  value={customWidth}
+                  onChange={(e) => setCustomWidth(Number(e.target.value) || 1920)}
+                  onBlur={() => setCustomWidth((w) => clampEvenDimension(w))}
+                />
+                <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>×</span>
+                <input
+                  type="number"
+                  aria-label="Custom export height"
+                  className="studio-num-input"
+                  style={{ width: '100%' }}
+                  min={128}
+                  max={8192}
+                  step={2}
+                  disabled={status === 'rendering'}
+                  value={customHeight}
+                  onChange={(e) => setCustomHeight(Number(e.target.value) || 1080)}
+                  onBlur={() => setCustomHeight((h) => clampEvenDimension(h))}
+                />
+              </div>
+            </div>
+          )}
 
           <div className="prop-row">
             <span className="prop-label">Frame Rate</span>
@@ -311,11 +348,7 @@ export function ExportModal({
                 ariaLabel="Export frame rate"
                 value={String(fps)}
                 disabled={status === 'rendering'}
-                options={[
-                  { value: '60', label: '60 fps (Ultra Smooth)' },
-                  { value: '30', label: '30 fps (Standard)' },
-                  { value: '24', label: '24 fps (Cinema)' },
-                ]}
+                options={STUDIO_FPS_OPTIONS.map((f) => ({ value: f.value, label: f.label }))}
                 onChange={(val) => setFps(Number(val))}
               />
             </div>
@@ -329,11 +362,11 @@ export function ExportModal({
                 value={bitrateProfile}
                 disabled={status === 'rendering'}
                 options={[
-                  { value: 'master', label: 'Master (35 Mbps @ 4K)' },
-                  { value: 'high', label: 'High (22 Mbps @ 4K)' },
-                  { value: 'balanced', label: 'Balanced (14 Mbps @ 4K)' },
+                  { value: 'master', label: `Master (${formatMbps(masterBitrate)})` },
+                  { value: 'high', label: `High (${formatMbps(highBitrate)})` },
+                  { value: 'balanced', label: `Balanced (${formatMbps(balancedBitrate)})` },
                 ]}
-                onChange={(val) => setBitrateProfile(val as 'master' | 'high' | 'balanced')}
+                onChange={(val) => setBitrateProfile(val as BitrateProfile)}
               />
             </div>
           </div>
@@ -396,7 +429,7 @@ export function ExportModal({
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#e5e5e5' }}>
                   <Loader2 size={13} className="animate-spin" />
-                  {renderMeta.backend} · Frame {renderMeta.frame}/{renderMeta.totalFrames}
+                  {renderMeta.backend} · {renderMeta.phase} · {renderMeta.frame}/{renderMeta.totalFrames}
                 </span>
                 <span style={{ fontVariantNumeric: 'tabular-nums' }}>{progress}%</span>
               </div>
@@ -428,12 +461,12 @@ export function ExportModal({
               }}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <CheckCircle2 size={14} /> Exported · {renderMeta.backend} · {renderMeta.totalFrames} frames ({fileSizeMb || 'Ready'})
+                <CheckCircle2 size={14} /> {renderMeta.codecLabel} · {renderMeta.totalFrames}f ({fileSizeMb || 'Ready'})
               </span>
               {downloadUrl && (
                 <a
                   href={downloadUrl}
-                  download={`${fileName || 'ProjectOne'}.webm`}
+                  download={`${safeBaseName}.${downloadExt}`}
                   style={{ color: '#ffffff', display: 'inline-flex', alignItems: 'center', gap: 4, textDecoration: 'underline' }}
                 >
                   <Download size={12} /> Save again

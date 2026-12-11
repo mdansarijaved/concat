@@ -78,7 +78,7 @@ export function StudioSelect({
           style={{
             width: '100%',
             minWidth: 160,
-            maxHeight: 220,
+            maxHeight: 268,
             overflowY: 'auto',
           }}
         >

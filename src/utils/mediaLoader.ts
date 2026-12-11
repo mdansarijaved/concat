@@ -178,6 +178,24 @@ class MediaCacheManager {
     return this.audioBuffers.get(mediaId) ?? this.cache.get(mediaId)?.audioBuffer;
   }
 
+  async ensureAudioDecoded(item: MediaItem): Promise<AudioBuffer | undefined> {
+    const cached = this.getAudioBuffer(item.id);
+    if (cached) return cached;
+    if (!item.url) return undefined;
+    try {
+      const res = await fetch(item.url);
+      if (!res.ok) return undefined;
+      const arr = await res.arrayBuffer();
+      const ctx = this.getDecodeAudioContext();
+      if (!ctx) return undefined;
+      const decoded = await ctx.decodeAudioData(arr);
+      this.setAudioBuffer(item.id, decoded);
+      return decoded;
+    } catch {
+      return undefined;
+    }
+  }
+
   private decodeAudioUrlOnce(item: MediaItem) {
     if (!item.url || this.audioBuffers.has(item.id) || this.decodingAudioIds.has(item.id)) return;
     this.decodingAudioIds.add(item.id);

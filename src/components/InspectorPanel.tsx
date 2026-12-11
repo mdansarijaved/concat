@@ -16,6 +16,12 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  STUDIO_FPS_OPTIONS,
+  buildSequenceResolutionOptions,
+  clampEvenDimension,
+  findResolutionPreset,
+} from '../data/resolutionPresets';
+import {
   AnimatableProp,
   BlendMode,
   EffectPresetId,
@@ -350,31 +356,83 @@ export function InspectorPanel({
               <div className="prop-control">
                 <StudioSelect
                   ariaLabel="Sequence resolution"
-                  value={`${sequence.width}x${sequence.height}`}
-                  options={[
-                    { value: '3840x2160', label: '3840 × 2160 (4K 16:9)' },
-                    { value: '1920x1080', label: '1920 × 1080 (HD 16:9)' },
-                    { value: '1080x1920', label: '1080 × 1920 (9:16 Reel)' },
-                    { value: '1080x1080', label: '1080 × 1080 (1:1 Square)' },
-                  ]}
+                  value={
+                    findResolutionPreset(sequence.width, sequence.height)
+                      ? `${sequence.width}x${sequence.height}`
+                      : 'custom'
+                  }
+                  options={buildSequenceResolutionOptions(sequence.width, sequence.height)}
                   onChange={(val) => {
+                    if (val === 'custom') {
+                      // Nudge by 2px if already on an exact preset so custom W × H inputs open immediately
+                      const isPreset = Boolean(findResolutionPreset(sequence.width, sequence.height));
+                      if (isPreset) {
+                        onSetSequenceFormat(
+                          clampEvenDimension(sequence.width + 2),
+                          clampEvenDimension(sequence.height)
+                        );
+                      }
+                      return;
+                    }
                     const [w, h] = val.split('x').map(Number);
                     onSetSequenceFormat(w, h);
                   }}
                 />
               </div>
             </div>
+            {!findResolutionPreset(sequence.width, sequence.height) && (
+              <div className="prop-row">
+                <span className="prop-label">Custom Size</span>
+                <div className="prop-control" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <input
+                    type="number"
+                    aria-label="Custom sequence width"
+                    className="studio-num-input"
+                    style={{ width: '100%' }}
+                    min={128}
+                    max={8192}
+                    step={2}
+                    defaultValue={sequence.width}
+                    key={`seq-w-${sequence.width}`}
+                    onBlur={(e) =>
+                      onSetSequenceFormat(clampEvenDimension(Number(e.target.value) || sequence.width), sequence.height)
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        (e.target as HTMLInputElement).blur();
+                      }
+                    }}
+                  />
+                  <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>×</span>
+                  <input
+                    type="number"
+                    aria-label="Custom sequence height"
+                    className="studio-num-input"
+                    style={{ width: '100%' }}
+                    min={128}
+                    max={8192}
+                    step={2}
+                    defaultValue={sequence.height}
+                    key={`seq-h-${sequence.height}`}
+                    onBlur={(e) =>
+                      onSetSequenceFormat(sequence.width, clampEvenDimension(Number(e.target.value) || sequence.height))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        (e.target as HTMLInputElement).blur();
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            )}
             <div className="prop-row">
               <span className="prop-label">Frame Rate</span>
               <div className="prop-control">
                 <StudioSelect
                   ariaLabel="Frame rate"
                   value={String(sequence.fps)}
-                  options={[
-                    { value: '24', label: '24 fps' },
-                    { value: '30', label: '30 fps' },
-                    { value: '60', label: '60 fps (Ultra Smooth)' },
-                  ]}
+                  options={STUDIO_FPS_OPTIONS.map((f) => ({ value: f.value, label: f.label }))}
                   onChange={(val) => onSetSequenceFormat(sequence.width, sequence.height, Number(val))}
                 />
               </div>

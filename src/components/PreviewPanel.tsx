@@ -22,6 +22,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  STUDIO_FPS_OPTIONS,
+  STUDIO_RESOLUTION_PRESETS,
+  type ResolutionCategory,
+} from '../data/resolutionPresets';
+import {
   EffectPresetId,
   EngineStats,
   MediaItem,
@@ -979,27 +984,71 @@ export function PreviewPanel({
             {sequence.width} × {sequence.height} · {sequence.fps} fps
           </button>
           {openMenu === 'res' && (
-            <div className="dropdown-menu" style={{ left: '50%', transform: 'translateX(-50%)', minWidth: 210 }}>
-              {(
-                [
-                  [3840, 2160, 60, '4K UHD · 60fps (16:9)'],
-                  [3840, 2160, 30, '4K UHD · 30fps (16:9)'],
-                  [1920, 1080, 60, 'Full HD · 60fps (16:9)'],
-                  [1080, 1920, 60, 'Vertical Reel · 60fps (9:16)'],
-                  [1080, 1080, 60, 'Square · 60fps (1:1)'],
-                  [1080, 1350, 30, 'Portrait Feed · 30fps (4:5)'],
-                ] as const
-              ).map(([w, h, f, label]) => (
-                <button
-                  key={label}
-                  className="dropdown-item"
-                  onClick={() => {
-                    onSetSequenceFormat(w, h, f);
-                    setOpenMenu(null);
-                  }}
-                >
-                  <span>{label}</span>
-                </button>
+            <div
+              className="dropdown-menu"
+              style={{
+                left: '50%',
+                transform: 'translateX(-50%)',
+                minWidth: 278,
+                maxHeight: 360,
+                overflowY: 'auto',
+              }}
+            >
+              <div style={{ padding: '4px 8px 6px', borderBottom: '1px solid var(--border-subtle)' }}>
+                <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  Frame Rate
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {STUDIO_FPS_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.fps}
+                      type="button"
+                      className={`timeline-tab ${sequence.fps === opt.fps ? 'active' : ''}`}
+                      style={{ fontSize: 10.5, padding: '2px 7px', height: 22 }}
+                      onClick={() => {
+                        onSetSequenceFormat(sequence.width, sequence.height, opt.fps);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      {opt.fps}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {(['Broadcast & Web', 'Cinema', 'Ultrawide', 'Social & Mobile', 'Legacy'] as ResolutionCategory[]).map((cat) => (
+                <div key={cat}>
+                  <div
+                    style={{
+                      padding: '6px 10px 2px',
+                      fontSize: 10,
+                      fontWeight: 600,
+                      color: 'var(--text-muted)',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.04em',
+                    }}
+                  >
+                    {cat}
+                  </div>
+                  {STUDIO_RESOLUTION_PRESETS.filter((p) => p.category === cat).map((preset) => {
+                    const isActive = sequence.width === preset.width && sequence.height === preset.height;
+                    return (
+                      <button
+                        key={preset.id}
+                        className="dropdown-item"
+                        style={isActive ? { color: '#f26353', fontWeight: 600 } : undefined}
+                        onClick={() => {
+                          onSetSequenceFormat(preset.width, preset.height, sequence.fps);
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span>{preset.name}</span>
+                        <span style={{ fontSize: 10.5, opacity: 0.72, fontVariantNumeric: 'tabular-nums' }}>
+                          {preset.width}×{preset.height} · {preset.aspect}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               ))}
             </div>
           )}

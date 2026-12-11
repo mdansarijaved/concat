@@ -432,6 +432,142 @@ class TimelineAudioEngine {
     return { left, right, peakDb };
   }
 
+  private scheduleSequenceAudioGraph(
+    ctx: BaseAudioContext,
+    dest: AudioNode,
+    sequence: Sequence,
+    startTime: number,
+    endTime: number,
+    mediaMap: Map<string, MediaItem>
+  ): AudioBufferSourceNode[] {
+    const trackMap = new Map(sequence.tracks.map((t) => [t.id, t]));
+    const hasSoloTrack = sequence.tracks.some((t) => Boolean(t.solo));
+    const sources: AudioBufferSourceNode[] = [];
+
+    for (const clip of sequence.clips) {
+      const trk = trackMap.get(clip.trackId);
+      if (
+        clip.disabled ||
+        trk?.muted ||
+        (hasSoloTrack && !trk?.solo) ||
+        (clip.type !== 'audio' && clip.type !== 'video') ||
+        clip.audio?.muted
+      ) {
+        continue;
+      }
+      const clipEnd = clip.startTime + clip.duration;
+      if (clipEnd <= startTime || clip.startTime >= endTime) continue;
+      const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
+      if (!media) continue;
+      const buffer = mediaCache.getAudioBuffer(media.id);
+      if (!buffer) continue;
+
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.playbackRate.value = clamp(clip.audio?.speed ?? 1, 0.25, 4);
+
+      const eq = clip.audio?.eq;
+      const low = ctx.createBiquadFilter();
+      low.type = 'lowshelf';
+      low.frequency.value = 180;
+      low.gain.value = eq?.low ?? 0;
+
+      const mid = ctx.createBiquadFilter();
+      mid.type = 'peaking';
+      mid.frequency.value = 1200;
+      mid.Q.value = 1.0;
+      mid.gain.value = eq?.mid ?? 0;
+
+      const high = ctx.createBiquadFilter();
+      high.type = 'highshelf';
+      high.frequency.value = 6000;
+      high.gain.value = eq?.high ?? 0;
+
+      const gain = ctx.createGain();
+      const trackLinear = this.dbToLinear(trk?.gainDb ?? 0) * this.dbToLinear(this.masterGainDb);
+      gain.gain.value = clamp(((clip.audio?.volume ?? 100) / 100) * trackLinear, 0, 3);
+      const totalPan = clamp((trk?.pan ?? 0) + (clip.audio?.pan ?? 0), -1, 1);
+
+      src.connect(low);
+      low.connect(mid);
+      mid.connect(high);
+      if (eq?.compressor) {
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = -18;
+        comp.ratio.value = 4;
+        high.connect(comp);
+        comp.connect(gain);
+      } else {
+        high.connect(gain);
+      }
+
+      if (typeof ctx.createStereoPanner === 'function' && Math.abs(totalPan) > 0.005) {
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = totalPan;
+        gain.connect(panner);
+        panner.connect(dest);
+      } else {
+        gain.connect(dest);
+      }
+
+      const when = ctx.currentTime + Math.max(0, clip.startTime - startTime);
+      const offset = Math.max(0, startTime - clip.startTime);
+      const dur = Math.min(clipEnd, endTime) - Math.max(clip.startTime, startTime);
+      src.start(when, clamp(clip.trimStart + offset, 0, Math.max(0.01, buffer.duration - 0.01)), Math.max(0.01, dur));
+      sources.push(src);
+    }
+
+    return sources;
+  }
+
+  /** Renders an offline 48kHz stereo AudioBuffer for deterministic WebCodecs MP4 export. */
+  async renderOfflineAudioMix(
+    sequence: Sequence,
+    startTime: number,
+    endTime: number,
+    mediaMap: Map<string, MediaItem>,
+    sampleRate = 48000
+  ): Promise<AudioBuffer | null> {
+    try {
+      const OfflineCtx =
+        window.OfflineAudioContext ||
+        (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext;
+      if (!OfflineCtx) return null;
+
+      // Ensure audio/video clip waveforms are decoded before offline mix rendering
+      const decodePromises: Promise<AudioBuffer | undefined>[] = [];
+      const seenMedia = new Set<string>();
+      for (const clip of sequence.clips) {
+        if (clip.disabled || (clip.type !== 'audio' && clip.type !== 'video') || clip.audio?.muted) continue;
+        if (!clip.mediaId || seenMedia.has(clip.mediaId)) continue;
+        seenMedia.add(clip.mediaId);
+        const media = mediaMap.get(clip.mediaId);
+        if (media && !mediaCache.getAudioBuffer(media.id)) {
+          decodePromises.push(mediaCache.ensureAudioDecoded(media));
+        }
+      }
+      if (decodePromises.length > 0) {
+        await Promise.all(decodePromises);
+      }
+
+      const duration = Math.max(0.1, endTime - startTime);
+      const frameCount = Math.max(1, Math.ceil(duration * sampleRate));
+      const offlineCtx = new OfflineCtx(2, frameCount, sampleRate);
+      const sources = this.scheduleSequenceAudioGraph(
+        offlineCtx,
+        offlineCtx.destination,
+        sequence,
+        startTime,
+        endTime,
+        mediaMap
+      );
+      if (sources.length === 0) return null;
+      return await offlineCtx.startRendering();
+    } catch {
+      return null;
+    }
+  }
+
   // Create a live MediaStream audio track for Export MediaRecorder muxing with full EQ + Pan + Track Gain!
   createExportAudioMix(
     sequence: Sequence,
@@ -446,82 +582,14 @@ class TimelineAudioEngine {
       if (!AudioCtx) return null;
       const exportCtx = new AudioCtx();
       const dest = exportCtx.createMediaStreamDestination();
-      const trackMap = new Map(sequence.tracks.map((t) => [t.id, t]));
-      const hasSoloTrack = sequence.tracks.some((t) => Boolean(t.solo));
-      const sources: AudioBufferSourceNode[] = [];
-
-      for (const clip of sequence.clips) {
-        const trk = trackMap.get(clip.trackId);
-        if (
-          clip.disabled ||
-          trk?.muted ||
-          (hasSoloTrack && !trk?.solo) ||
-          (clip.type !== 'audio' && clip.type !== 'video') ||
-          clip.audio?.muted
-        ) {
-          continue;
-        }
-        const clipEnd = clip.startTime + clip.duration;
-        if (clipEnd <= startTime || clip.startTime >= endTime) continue;
-        const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
-        if (!media) continue;
-        const buffer = mediaCache.getAudioBuffer(media.id);
-        if (!buffer) continue;
-
-        const src = exportCtx.createBufferSource();
-        src.buffer = buffer;
-        src.playbackRate.value = clamp(clip.audio?.speed ?? 1, 0.25, 4);
-
-        const eq = clip.audio?.eq;
-        const low = exportCtx.createBiquadFilter();
-        low.type = 'lowshelf';
-        low.frequency.value = 180;
-        low.gain.value = eq?.low ?? 0;
-
-        const mid = exportCtx.createBiquadFilter();
-        mid.type = 'peaking';
-        mid.frequency.value = 1200;
-        mid.Q.value = 1.0;
-        mid.gain.value = eq?.mid ?? 0;
-
-        const high = exportCtx.createBiquadFilter();
-        high.type = 'highshelf';
-        high.frequency.value = 6000;
-        high.gain.value = eq?.high ?? 0;
-
-        const gain = exportCtx.createGain();
-        const trackLinear = this.dbToLinear(trk?.gainDb ?? 0) * this.dbToLinear(this.masterGainDb);
-        gain.gain.value = clamp(((clip.audio?.volume ?? 100) / 100) * trackLinear, 0, 3);
-        const totalPan = clamp((trk?.pan ?? 0) + (clip.audio?.pan ?? 0), -1, 1);
-
-        src.connect(low);
-        low.connect(mid);
-        mid.connect(high);
-        if (eq?.compressor) {
-          const comp = exportCtx.createDynamicsCompressor();
-          comp.threshold.value = -18;
-          comp.ratio.value = 4;
-          high.connect(comp);
-          comp.connect(gain);
-        } else {
-          high.connect(gain);
-        }
-
-        if (typeof exportCtx.createStereoPanner === 'function' && Math.abs(totalPan) > 0.005) {
-          const panner = exportCtx.createStereoPanner();
-          panner.pan.value = totalPan;
-          gain.connect(panner);
-          panner.connect(dest);
-        } else {
-          gain.connect(dest);
-        }
-
-        const when = exportCtx.currentTime + Math.max(0, clip.startTime - startTime);
-        const offset = Math.max(0, startTime - clip.startTime);
-        const dur = Math.min(clipEnd, endTime) - Math.max(clip.startTime, startTime);
-        src.start(when, clamp(clip.trimStart + offset, 0, Math.max(0.01, buffer.duration - 0.01)), Math.max(0.01, dur));
-        sources.push(src);
-      }
+      const sources = this.scheduleSequenceAudioGraph(
+        exportCtx,
+        dest,
+        sequence,
+        startTime,
+        endTime,
+        mediaMap
+      );
 
       return {
         stream: dest.stream,
