@@ -128,8 +128,8 @@ export function CommandPalette({ actions, onClose }: CommandPaletteProps) {
                   <span
                     style={{
                       fontSize: 10,
-                      color: '#38bdf8',
-                      background: 'rgba(14, 165, 233, 0.14)',
+                      color: '#f26353',
+                      background: 'rgba(230, 75, 60, 0.15)',
                       padding: '1px 6px',
                       borderRadius: 4,
                       minWidth: 62,

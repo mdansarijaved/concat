@@ -730,7 +730,7 @@ export function TimelinePanel({
                     }}
                   >
                     <span style={{ textTransform: 'capitalize' }}>{d} Tracks</span>
-                    {density === d && <span style={{ color: '#38bdf8', fontSize: 10 }}>●</span>}
+                    {density === d && <span style={{ color: '#f26353', fontSize: 10 }}>●</span>}
                   </button>
                 ))}
               </div>

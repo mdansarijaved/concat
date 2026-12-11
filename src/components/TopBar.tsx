@@ -119,7 +119,7 @@ export function TopBar({
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
               <rect x="2" y="3" width="5" height="10" rx="1.2" fill="currentColor" />
               <rect x="9" y="3" width="5" height="6" rx="1.2" fill="currentColor" opacity="0.55" />
-              <rect x="9" y="10.5" width="5" height="2.5" rx="0.8" fill="#38bdf8" />
+              <rect x="9" y="10.5" width="5" height="2.5" rx="0.8" fill="#e64b3c" />
             </svg>
           </span>
           <span>Concat</span>
@@ -223,11 +223,11 @@ export function TopBar({
                 <div className="dropdown-divider" />
                 <button className="dropdown-item" onClick={() => { onToggleSafeGuides(); setOpenMenu(null); }}>
                   <span>Title Safe Guides</span>
-                  {safeGuides && <Check size={13} color="#38bdf8" />}
+                  {safeGuides && <Check size={13} color="#f26353" />}
                 </button>
                 <button className="dropdown-item" onClick={() => { onToggleSnapping(); setOpenMenu(null); }}>
                   <span>Magnetic Snapping</span>
-                  {snapping && <Check size={13} color="#38bdf8" />}
+                  {snapping && <Check size={13} color="#f26353" />}
                 </button>
                 <div className="dropdown-divider" />
                 <button className="dropdown-item" onClick={() => { setOpenMenu(null); onOpenCommandPalette(); }}>
@@ -329,8 +329,8 @@ export function TopBar({
                       className="dropdown-item"
                       style={{
                         opacity: entry.isFuture ? 0.48 : 1,
-                        background: entry.isCurrent ? 'rgba(56, 189, 248, 0.12)' : undefined,
-                        color: entry.isCurrent ? '#38bdf8' : undefined,
+                        background: entry.isCurrent ? 'rgba(230, 75, 60, 0.14)' : undefined,
+                        color: entry.isCurrent ? '#f26353' : undefined,
                         padding: '5px 8px',
                       }}
                       onClick={() => {
@@ -356,7 +356,7 @@ export function TopBar({
                             borderRadius: '50%',
                             flexShrink: 0,
                             background: entry.isCurrent
-                              ? '#38bdf8'
+                              ? '#f26353'
                               : entry.isFuture
                               ? 'rgba(255,255,255,0.2)'
                               : 'rgba(255,255,255,0.45)',
@@ -389,15 +389,15 @@ export function TopBar({
             <div className="dropdown-menu align-right">
               <button className="dropdown-item" onClick={() => { onToggleLeftPanel(); setOpenMenu(null); }}>
                 <span>Media Library Panel</span>
-                {showLeftPanel && <Check size={13} color="#38bdf8" />}
+                {showLeftPanel && <Check size={13} color="#f26353" />}
               </button>
               <button className="dropdown-item" onClick={() => { onToggleInspector(); setOpenMenu(null); }}>
                 <span>Inspector Panel</span>
-                {showInspector && <Check size={13} color="#38bdf8" />}
+                {showInspector && <Check size={13} color="#f26353" />}
               </button>
               <button className="dropdown-item" onClick={() => { onToggleSafeGuides(); setOpenMenu(null); }}>
                 <span>Preview Safe Guides</span>
-                {safeGuides && <Check size={13} color="#38bdf8" />}
+                {safeGuides && <Check size={13} color="#f26353" />}
               </button>
             </div>
           )}
@@ -419,13 +419,13 @@ export function TopBar({
               {[24, 30, 60].map((rate) => (
                 <button key={rate} className="dropdown-item" onClick={() => { onChangeFps(rate); setOpenMenu(null); }}>
                   <span>{rate} fps</span>
-                  {fps === rate && <Check size={13} color="#38bdf8" />}
+                  {fps === rate && <Check size={13} color="#f26353" />}
                 </button>
               ))}
               <div className="dropdown-divider" />
               <button className="dropdown-item" onClick={() => { onToggleSnapping(); setOpenMenu(null); }}>
                 <span>Timeline Snapping</span>
-                {snapping && <Check size={13} color="#38bdf8" />}
+                {snapping && <Check size={13} color="#f26353" />}
               </button>
             </div>
           )}

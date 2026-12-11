@@ -1695,7 +1695,7 @@ export function InspectorPanel({
                 };
 
                 const nodes: { band: 'low' | 'mid' | 'high'; hz: number; db: number; color: string }[] = [
-                  { band: 'low', hz: 180, db: eq.low, color: '#38bdf8' },
+                  { band: 'low', hz: 180, db: eq.low, color: '#f26353' },
                   { band: 'mid', hz: 1200, db: eq.mid, color: '#f59e0b' },
                   { band: 'high', hz: 6000, db: eq.high, color: '#34d399' },
                 ];
@@ -1725,8 +1725,8 @@ export function InspectorPanel({
                         </text>
                       </g>
                     ))}
-                    <path d={fillD} fill="rgba(56, 189, 248, 0.14)" />
-                    <path d={d} fill="none" stroke="#38bdf8" strokeWidth="1.7" />
+                    <path d={fillD} fill="rgba(230, 75, 60, 0.16)" />
+                    <path d={d} fill="none" stroke="#f26353" strokeWidth="1.7" />
                     {nodes.map((n) => (
                       <circle
                         key={n.band}

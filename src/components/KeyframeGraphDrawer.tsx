@@ -24,12 +24,12 @@ interface PropMeta {
 }
 
 const PROP_DEFS: Record<AnimatableProp, PropMeta> = {
-  scale: { prop: 'scale', label: 'Scale', min: 10, max: 250, unit: '%', color: '#38bdf8', step: 1 },
+  scale: { prop: 'scale', label: 'Scale', min: 10, max: 250, unit: '%', color: '#f26353', step: 1 },
   opacity: { prop: 'opacity', label: 'Opacity', min: 0, max: 100, unit: '%', color: '#f59e0b', step: 1 },
   rotation: { prop: 'rotation', label: 'Rotation', min: -180, max: 180, unit: '°', color: '#4ade80', step: 1 },
   x: { prop: 'x', label: 'Pos X', min: -0.5, max: 0.5, unit: '', color: '#fb7185', step: 0.01 },
   y: { prop: 'y', label: 'Pos Y', min: -0.5, max: 0.5, unit: '', color: '#f472b6', step: 0.01 },
-  effectIntensity: { prop: 'effectIntensity', label: 'FX Strength', min: 0, max: 100, unit: '%', color: '#38bdf8', step: 1 },
+  effectIntensity: { prop: 'effectIntensity', label: 'FX Strength', min: 0, max: 100, unit: '%', color: '#f26353', step: 1 },
   volume: { prop: 'volume', label: 'Volume', min: 0, max: 200, unit: '%', color: '#34d399', step: 1 },
 };
 
@@ -309,7 +309,7 @@ export function KeyframeGraphDrawer({
               fontWeight: 700,
               letterSpacing: '0.04em',
               textTransform: 'uppercase',
-              color: '#38bdf8',
+              color: '#f26353',
             }}
           >
             Graph Editor
@@ -349,9 +349,9 @@ export function KeyframeGraphDrawer({
                     padding: '2px 7px',
                     fontSize: 10,
                     opacity: selectedKf ? 1 : 0.45,
-                    borderColor: active ? '#38bdf8' : undefined,
-                    color: active ? '#38bdf8' : undefined,
-                    background: active ? 'rgba(56, 189, 248, 0.12)' : undefined,
+                    borderColor: active ? '#e64b3c' : undefined,
+                    color: active ? '#f26353' : undefined,
+                    background: active ? 'rgba(230, 75, 60, 0.14)' : undefined,
                   }}
                   title={`Set incoming segment easing to ${opt.label}`}
                   onClick={() => selectedKf && setKeyframeEasing(selectedKf.id, opt.id)}
@@ -433,8 +433,8 @@ export function KeyframeGraphDrawer({
                     justifyContent: 'space-between',
                     padding: '4px 7px',
                     borderRadius: 5,
-                    border: isSelected ? '1px solid rgba(56, 189, 248, 0.45)' : '1px solid transparent',
-                    background: isSelected ? 'rgba(56, 189, 248, 0.1)' : 'transparent',
+                    border: isSelected ? '1px solid rgba(230, 75, 60, 0.5)' : '1px solid transparent',
+                    background: isSelected ? 'rgba(230, 75, 60, 0.12)' : 'transparent',
                     color: isSelected ? 'var(--text-primary)' : 'var(--text-secondary)',
                     fontSize: 11,
                     cursor: 'pointer',
@@ -588,7 +588,7 @@ export function KeyframeGraphDrawer({
                     <polygon
                       points="0,-5.5 5.5,0 0,5.5 -5.5,0"
                       fill={isSel ? '#ffffff' : '#121216'}
-                      stroke={isSel ? '#38bdf8' : meta.color}
+                      stroke={isSel ? '#f26353' : meta.color}
                       strokeWidth={isSel ? '2' : '1.6'}
                     />
                   </g>

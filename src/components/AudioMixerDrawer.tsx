@@ -190,8 +190,8 @@ export function AudioMixerDrawer({
                     fontWeight: 700,
                     padding: '1px 4px',
                     borderRadius: 3,
-                    background: track.type === 'audio' ? 'rgba(52, 211, 153, 0.14)' : 'rgba(56, 189, 248, 0.14)',
-                    color: track.type === 'audio' ? '#34d399' : '#38bdf8',
+                    background: track.type === 'audio' ? 'rgba(52, 211, 153, 0.14)' : 'rgba(230, 75, 60, 0.16)',
+                    color: track.type === 'audio' ? '#34d399' : '#f26353',
                   }}
                 >
                   {track.type === 'audio' ? `A${idx + 1}` : `V${idx + 1}`}
@@ -253,7 +253,7 @@ export function AudioMixerDrawer({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9.5, color: 'var(--text-muted)' }}>
                   <span>Pan</span>
-                  <span style={{ fontFamily: 'var(--font-mono)', color: Math.abs(pan) > 0.03 ? '#38bdf8' : 'var(--text-secondary)' }}>
+                  <span style={{ fontFamily: 'var(--font-mono)', color: Math.abs(pan) > 0.03 ? '#f26353' : 'var(--text-secondary)' }}>
                     {formatPan(pan)}
                   </span>
                 </div>
@@ -309,7 +309,7 @@ export function AudioMixerDrawer({
             width: 138,
             flexShrink: 0,
             background: '#17171c',
-            border: '1px solid rgba(56, 189, 248, 0.3)',
+            border: '1px solid rgba(230, 75, 60, 0.38)',
             borderRadius: 6,
             padding: '7px 9px',
             display: 'flex',
@@ -318,7 +318,7 @@ export function AudioMixerDrawer({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.05em', color: '#38bdf8' }}>
+            <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.05em', color: '#f26353' }}>
               MASTER BUS
             </span>
             <button

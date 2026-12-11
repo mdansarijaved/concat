@@ -104,7 +104,7 @@ export function StudioSelect({
               >
                 {opt.label}
               </span>
-              {opt.value === value && <Check size={12} color="#38bdf8" style={{ flexShrink: 0 }} />}
+              {opt.value === value && <Check size={12} color="#f26353" style={{ flexShrink: 0 }} />}
             </button>
           ))}
         </div>

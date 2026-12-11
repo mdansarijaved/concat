@@ -567,7 +567,7 @@ export function renderCompositeFrame(
   // Optional Safe Area Guides
   if (options?.safeGuides) {
     ctx.save();
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.strokeStyle = 'rgba(230, 75, 60, 0.48)';
     ctx.lineWidth = Math.max(1, width / 960);
     ctx.setLineDash([6, 6]);
     ctx.strokeRect(width * 0.05, height * 0.05, width * 0.9, height * 0.9);

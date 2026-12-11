@@ -626,7 +626,7 @@ export function HslSecondaryMixer({
                     width: 4,
                     height: 4,
                     borderRadius: '50%',
-                    background: '#38bdf8',
+                    background: '#f26353',
                   }}
                 />
               )}
@@ -669,8 +669,8 @@ export function HslSecondaryMixer({
             style={{
               padding: '2px 6px',
               fontSize: 10,
-              borderColor: isSolo ? '#38bdf8' : undefined,
-              color: isSolo ? '#38bdf8' : undefined,
+              borderColor: isSolo ? '#e64b3c' : undefined,
+              color: isSolo ? '#f26353' : undefined,
             }}
             title="Qualifier Highlight Matte: isolate pixels targeted by this hue band"
             onClick={() => onChangeSoloBand(isSolo ? undefined : activeMeta.index)}

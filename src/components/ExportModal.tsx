@@ -385,7 +385,7 @@ export function ExportModal({
             }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <Cpu size={12} color="#38bdf8" />
+              <Cpu size={12} color="#f26353" />
               {dims.w} × {dims.h} · {fps} fps
             </span>
             <span>Duration: {formatTimecode(exportDuration, sequence.fps)}</span>
@@ -405,7 +405,7 @@ export function ExportModal({
                   style={{
                     width: `${progress}%`,
                     height: '100%',
-                    background: 'linear-gradient(90deg, #0ea5e9, #38bdf8)',
+                    background: 'linear-gradient(90deg, #c93b2d, #f26353)',
                     transition: 'width 0.1s linear',
                   }}
                 />

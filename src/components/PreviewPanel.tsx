@@ -877,7 +877,7 @@ export function PreviewPanel({
                     engineStats.backend === 'webgpu'
                       ? '#4ade80'
                       : engineStats.backend === 'webgl2'
-                      ? '#38bdf8'
+                      ? '#f26353'
                       : '#f59e0b',
                 }}
               />
@@ -898,7 +898,7 @@ export function PreviewPanel({
             {openMenu === 'gpu' && (
               <div className="dropdown-menu" style={{ minWidth: 292, padding: 10, gap: 7 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 11.5 }}>
-                  <Cpu size={13} color="#38bdf8" />
+                  <Cpu size={13} color="#f26353" />
                   <span>4K 60fps Hardware Render Engine</span>
                 </div>
                 <div className="gpu-stat-row">
@@ -909,7 +909,7 @@ export function PreviewPanel({
                         engineStats.backend === 'webgpu'
                           ? '#4ade80'
                           : engineStats.backend === 'webgl2'
-                          ? '#38bdf8'
+                          ? '#f26353'
                           : '#fbbf24',
                     }}
                   >
@@ -951,7 +951,7 @@ export function PreviewPanel({
                   }}
                 >
                   <span>Hardware GPU Shaders</span>
-                  <span style={{ color: preferWebGPU ? '#38bdf8' : 'var(--text-muted)', fontSize: 10 }}>
+                  <span style={{ color: preferWebGPU ? '#f26353' : 'var(--text-muted)', fontSize: 10 }}>
                     {preferWebGPU ? 'ON' : 'OFF'}
                   </span>
                 </button>
@@ -1002,9 +1002,9 @@ export function PreviewPanel({
             className="gpu-pill-btn"
             style={{
               padding: '0 6px',
-              color: showTransformGizmo ? '#38bdf8' : undefined,
-              borderColor: showTransformGizmo ? 'rgba(56, 189, 248, 0.4)' : undefined,
-              background: showTransformGizmo ? 'rgba(14, 165, 233, 0.12)' : undefined,
+              color: showTransformGizmo ? '#f26353' : undefined,
+              borderColor: showTransformGizmo ? 'rgba(230, 75, 60, 0.45)' : undefined,
+              background: showTransformGizmo ? 'rgba(230, 75, 60, 0.14)' : undefined,
             }}
             title="Toggle On-Canvas Video Transform Handles"
             onClick={() => setShowTransformGizmo((v) => !v)}
@@ -1028,9 +1028,9 @@ export function PreviewPanel({
                 style={{
                   padding: '0 6px',
                   gap: 4,
-                  color: activeRefStill ? '#38bdf8' : undefined,
-                  borderColor: activeRefStill ? 'rgba(56, 189, 248, 0.45)' : undefined,
-                  background: activeRefStill ? 'rgba(14, 165, 233, 0.14)' : undefined,
+                  color: activeRefStill ? '#f26353' : undefined,
+                  borderColor: activeRefStill ? 'rgba(230, 75, 60, 0.48)' : undefined,
+                  background: activeRefStill ? 'rgba(230, 75, 60, 0.15)' : undefined,
                 }}
                 title="Still Gallery (Shot-Match Split Wipe & PNG Export)"
                 onClick={() => setOpenMenu(openMenu === 'stills' ? null : 'stills')}
@@ -1070,8 +1070,8 @@ export function PreviewPanel({
                             gap: 8,
                             padding: 5,
                             borderRadius: 6,
-                            border: isWiping ? '1px solid #38bdf8' : '1px solid var(--border-subtle)',
-                            background: isWiping ? 'rgba(56, 189, 248, 0.08)' : '#141416',
+                            border: isWiping ? '1px solid #e64b3c' : '1px solid var(--border-subtle)',
+                            background: isWiping ? 'rgba(230, 75, 60, 0.1)' : '#141416',
                           }}
                         >
                           <img
@@ -1102,8 +1102,8 @@ export function PreviewPanel({
                               style={{
                                 padding: '2px 6px',
                                 fontSize: 9.5,
-                                color: isWiping ? '#38bdf8' : undefined,
-                                borderColor: isWiping ? '#38bdf8' : undefined,
+                                color: isWiping ? '#f26353' : undefined,
+                                borderColor: isWiping ? '#e64b3c' : undefined,
                               }}
                               title="Split-Wipe Compare Still against Live Frame"
                               onClick={() => {
@@ -1175,7 +1175,7 @@ export function PreviewPanel({
                   }}
                 >
                   <span>Title Safe Guides</span>
-                  <span style={{ color: safeGuides ? '#38bdf8' : 'var(--text-muted)', fontSize: 10 }}>
+                  <span style={{ color: safeGuides ? '#f26353' : 'var(--text-muted)', fontSize: 10 }}>
                     {safeGuides ? 'ON' : 'OFF'}
                   </span>
                 </button>
@@ -1187,7 +1187,7 @@ export function PreviewPanel({
                   }}
                 >
                   <span>Before / After Split (A|B)</span>
-                  <span style={{ color: splitCompare ? '#38bdf8' : 'var(--text-muted)', fontSize: 10 }}>
+                  <span style={{ color: splitCompare ? '#f26353' : 'var(--text-muted)', fontSize: 10 }}>
                     {splitCompare ? 'ON' : 'OFF'}
                   </span>
                 </button>
@@ -1199,7 +1199,7 @@ export function PreviewPanel({
                   }}
                 >
                   <span>Force 4K Native Buffer</span>
-                  {quality === '4K Native' && <span style={{ color: '#38bdf8', fontSize: 10 }}>●</span>}
+                  {quality === '4K Native' && <span style={{ color: '#f26353', fontSize: 10 }}>●</span>}
                 </button>
               </div>
             )}
@@ -1282,7 +1282,7 @@ export function PreviewPanel({
                   bottom: 0,
                   left: `${splitPosition * 100}%`,
                   width: 1.5,
-                  background: '#38bdf8',
+                  background: '#e64b3c',
                   pointerEvents: 'none',
                   zIndex: 23,
                 }}
@@ -1295,8 +1295,8 @@ export function PreviewPanel({
                   zIndex: 23,
                   padding: '2px 7px',
                   borderRadius: 4,
-                  background: 'rgba(14, 165, 233, 0.88)',
-                  color: '#06121a',
+                  background: 'rgba(230, 75, 60, 0.92)',
+                  color: '#ffffff',
                   fontSize: 9.5,
                   fontWeight: 700,
                   letterSpacing: '0.04em',
@@ -1360,8 +1360,8 @@ export function PreviewPanel({
                     width: 20,
                     height: 20,
                     borderRadius: '50%',
-                    background: '#38bdf8',
-                    color: '#06121a',
+                    background: '#e64b3c',
+                    color: '#ffffff',
                     fontSize: 9,
                     fontWeight: 800,
                     display: 'flex',
@@ -1916,7 +1916,7 @@ export function PreviewPanel({
               width: 24,
               height: 24,
               marginLeft: 2,
-              color: loopRange ? '#38bdf8' : undefined,
+              color: loopRange ? '#f26353' : undefined,
             }}
             title="Loop Playback / Work Area"
             onClick={onToggleLoop}
@@ -1995,7 +1995,7 @@ export function PreviewPanel({
                     }}
                   >
                     <span>{q}</span>
-                    {quality === q && <span style={{ color: '#38bdf8', fontSize: 10 }}>●</span>}
+                    {quality === q && <span style={{ color: '#f26353', fontSize: 10 }}>●</span>}
                   </button>
                 ))}
               </div>

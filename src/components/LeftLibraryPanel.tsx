@@ -500,7 +500,7 @@ export function LeftLibraryPanel({
                       >
                         <span>{label}</span>
                         {sortMode === mode && (
-                          <span style={{ color: '#38bdf8', fontSize: 10 }}>●</span>
+                          <span style={{ color: '#f26353', fontSize: 10 }}>●</span>
                         )}
                       </button>
                     ))}
