@@ -167,7 +167,7 @@ export function renderCompositeFrame(
   sequence: Sequence,
   currentTime: number,
   mediaMap: Map<string, MediaItem>,
-  options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean; splitPosition?: number; exactSeek?: boolean; skipVideoSync?: boolean }
+  options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean; splitPosition?: number; exactSeek?: boolean; skipVideoSync?: boolean; isExport?: boolean }
 ) {
   if (options?.splitCompare) {
     const splitX = Math.round(width * clamp(options.splitPosition ?? 0.5, 0.02, 0.98));
@@ -240,7 +240,7 @@ export function renderCompositeFrame(
   for (const clip of activeVisualClips) {
     const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
     if (!media) continue;
-    const loaded = mediaCache.get(media);
+    const loaded = mediaCache.get(media, Boolean(options?.isExport));
     if (!loaded) continue;
 
     const speed = clip.audio?.speed ?? 1;

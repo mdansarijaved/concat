@@ -1205,6 +1205,7 @@ export class HybridCompositor {
       splitPosition?: number;
       exactSeek?: boolean;
       skipVideoSync?: boolean;
+      isExport?: boolean;
     }
   ): number {
     if (!this.initialized || this.disposed) return 0;
@@ -1277,6 +1278,7 @@ export class HybridCompositor {
       splitPosition?: number;
       exactSeek?: boolean;
       skipVideoSync?: boolean;
+      isExport?: boolean;
     }
   ) {
     const device = this.device!;
@@ -1362,7 +1364,7 @@ export class HybridCompositor {
       if (uniformCursor >= this.layerUniformPool.length) break;
       const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
       if (!media) continue;
-      const loaded = mediaCache.get(media);
+      const loaded = mediaCache.get(media, Boolean(options?.isExport));
       if (!loaded) continue;
 
       const speed = clip.audio?.speed ?? 1;

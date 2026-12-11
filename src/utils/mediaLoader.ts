@@ -18,6 +18,25 @@ class MediaCacheManager {
   private preloadedThumbs = new Set<string>();
   private decodeCtx: AudioContext | null = null;
   private listeners = new Set<() => void>();
+  private exportVideoOverrides: Map<string, LoadedMediaAsset> | null = null;
+
+  setExportVideoOverrides(overrides: Map<string, HTMLVideoElement> | null) {
+    if (!overrides) {
+      this.exportVideoOverrides = null;
+      return;
+    }
+    const next = new Map<string, LoadedMediaAsset>();
+    overrides.forEach((videoEl, mediaId) => {
+      const existing = this.cache.get(mediaId);
+      next.set(mediaId, {
+        kind: 'video',
+        videoEl,
+        fallbackImageEl: existing?.fallbackImageEl,
+        ready: videoEl.readyState >= 2,
+      });
+    });
+    this.exportVideoOverrides = next;
+  }
 
   getDecodeAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -40,9 +59,17 @@ class MediaCacheManager {
     this.listeners.forEach((fn) => fn());
   }
 
-  get(item: MediaItem): LoadedMediaAsset | undefined {
+  get(item: MediaItem, forExport = false): LoadedMediaAsset | undefined {
     if (typeof window === 'undefined') return undefined;
     if (!item.url) return undefined;
+
+    if (forExport && item.kind === 'video' && this.exportVideoOverrides) {
+      const override = this.exportVideoOverrides.get(item.id);
+      if (override) {
+        override.ready = Boolean(override.videoEl && override.videoEl.readyState >= 2);
+        return override;
+      }
+    }
 
     const existing = this.cache.get(item.id);
     if (existing) return existing;

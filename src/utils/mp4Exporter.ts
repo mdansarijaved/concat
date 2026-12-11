@@ -193,13 +193,38 @@ function waitVideoSeeked(video: HTMLVideoElement, timeoutMs = 4000): Promise<voi
   });
 }
 
-/** Pre-warms every video element used across the export range so late/final clips are decoded cleanly. */
-async function prepareExportVideos(
+interface IsolatedExportVideoPool {
+  videos: Map<string, HTMLVideoElement>;
+  host: HTMLDivElement | null;
+  activeClipByMedia: Map<string, string>;
+  lastWokenAt: Map<string, number>;
+  dispose: () => void;
+}
+
+async function primeVideoDecoderSink(video: HTMLVideoElement): Promise<void> {
+  video.muted = true;
+  video.playsInline = true;
+  try {
+    await video.play();
+    await new Promise<void>((r) => window.setTimeout(r, 35));
+  } catch {
+    // ignore autoplay restriction if any
+  } finally {
+    video.pause();
+  }
+}
+
+/**
+ * Builds isolated DOM-attached <video> elements purely for export so PreviewPanel
+ * playhead renders/notify() listeners can never race or reset video.currentTime,
+ * and Chrome never throttles detached background video elements.
+ */
+async function prepareIsolatedExportVideos(
   sequence: Sequence,
   startTime: number,
   endTime: number,
   mediaMap: Map<string, MediaItem>
-): Promise<void> {
+): Promise<IsolatedExportVideoPool> {
   const firstTargets = new Map<string, { item: MediaItem; initialTime: number }>();
   for (const clip of sequence.clips) {
     if (clip.disabled || clip.type !== 'video' || !clip.mediaId) continue;
@@ -216,19 +241,81 @@ async function prepareExportVideos(
     }
   }
 
-  if (firstTargets.size === 0) return;
+  const videos = new Map<string, HTMLVideoElement>();
+  let host: HTMLDivElement | null = null;
+  if (typeof document !== 'undefined' && document.body && firstTargets.size > 0) {
+    host = document.createElement('div');
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText =
+      'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;overflow:hidden;';
+    document.body.appendChild(host);
+  }
+
   await Promise.all(
-    Array.from(firstTargets.values()).map(({ item, initialTime }) =>
-      mediaCache.ensureVideoReady(item, initialTime, 8000)
-    )
+    Array.from(firstTargets.values()).map(async ({ item, initialTime }) => {
+      const v = document.createElement('video');
+      if (!item.url.startsWith('blob:')) {
+        v.crossOrigin = 'anonymous';
+      }
+      v.preload = 'auto';
+      v.playsInline = true;
+      v.muted = true;
+      if (host) {
+        v.style.cssText = 'width:2px;height:2px;display:block;';
+        host.appendChild(v);
+      }
+      v.src = item.url;
+      videos.set(item.id, v);
+
+      await waitVideoReadyState(v, 8000);
+      await primeVideoDecoderSink(v);
+
+      const safeTarget = getSafeVideoTarget(v, initialTime);
+      if (Math.abs(v.currentTime - safeTarget) > 0.004 || v.seeking) {
+        if (!v.seeking) {
+          try {
+            v.currentTime = safeTarget;
+          } catch {
+            return;
+          }
+        }
+        await waitVideoSeeked(v, 4000);
+      }
+    })
   );
+
+  mediaCache.setExportVideoOverrides(videos);
+
+  return {
+    videos,
+    host,
+    activeClipByMedia: new Map<string, string>(),
+    lastWokenAt: new Map<string, number>(),
+    dispose: () => {
+      mediaCache.setExportVideoOverrides(null);
+      videos.forEach((v) => {
+        try {
+          v.pause();
+          v.removeAttribute('src');
+          v.load();
+        } catch {
+          // ignore
+        }
+      });
+      videos.clear();
+      if (host && host.parentNode) {
+        host.parentNode.removeChild(host);
+      }
+    },
+  };
 }
 
-/** Seeks every active video clip precisely to its seqTime frame and waits for hardware decode before draw. */
+/** Seeks every active export video clip precisely to its seqTime frame and wakes idle decoders on clip entry. */
 async function syncAndWaitActiveVideos(
   sequence: Sequence,
   seqTime: number,
-  mediaMap: Map<string, MediaItem>
+  mediaMap: Map<string, MediaItem>,
+  pool: IsolatedExportVideoPool
 ): Promise<void> {
   const visibleTrackIds = new Set(sequence.tracks.filter((t) => !t.hidden).map((t) => t.id));
   const activeVideoTasks: Promise<void>[] = [];
@@ -241,8 +328,7 @@ async function syncAndWaitActiveVideos(
     const media = mediaMap.get(clip.mediaId);
     if (!media || media.isDemoStillVideo) continue;
 
-    const loaded = mediaCache.get(media);
-    const v = loaded?.videoEl;
+    const v = pool.videos.get(media.id) ?? mediaCache.get(media, true)?.videoEl;
     if (!v) continue;
 
     const speed = clip.audio?.speed ?? 1;
@@ -254,6 +340,17 @@ async function syncAndWaitActiveVideos(
         if (v.readyState < 2) {
           await waitVideoReadyState(v, 5000);
         }
+
+        // Re-wake hardware VideoToolbox decoder cleanly on new clip entry or after >12s idle (4K multi-clip exports)
+        const prevClipId = pool.activeClipByMedia.get(media.id);
+        const now = performance.now();
+        const lastWoke = pool.lastWokenAt.get(media.id) ?? 0;
+        if (prevClipId !== clip.id || now - lastWoke > 12_000) {
+          pool.activeClipByMedia.set(media.id, clip.id);
+          await primeVideoDecoderSink(v);
+        }
+        pool.lastWokenAt.set(media.id, now);
+
         if (!v.paused) v.pause();
 
         const safeTarget = getSafeVideoTarget(v, sourceTime);
@@ -313,8 +410,11 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
     mediaCache.pauseAllVideos();
 
     onProgress(0, totalFrames, 'Preparing Video Clips');
-    await prepareExportVideos(sequence, startTime, endTime, mediaMap);
-    if (shouldAbort()) throw new Error('Export cancelled');
+    const videoPool = await prepareIsolatedExportVideos(sequence, startTime, endTime, mediaMap);
+    if (shouldAbort()) {
+      videoPool.dispose();
+      throw new Error('Export cancelled');
+    }
 
     let audioBuffer: AudioBuffer | null = null;
     let audioSelection: SelectedAudioEncoderConfig | null = null;
@@ -417,13 +517,14 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
         if (fatalError) throw fatalError;
 
         const seqTime = startTime + i / fps;
-        await syncAndWaitActiveVideos(sequence, seqTime, mediaMap);
+        await syncAndWaitActiveVideos(sequence, seqTime, mediaMap, videoPool);
         if (shouldAbort()) break;
 
         compositor.render(w, h, sequence, seqTime, mediaMap, {
           isPlaying: false,
           exactSeek: true,
           skipVideoSync: true,
+          isExport: true,
         });
 
         const timestampUs = Math.round((i / fps) * 1_000_000);
@@ -463,6 +564,7 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
 
       throw new Error('Export cancelled');
     } finally {
+      videoPool.dispose();
       try {
         if (videoEncoder.state !== 'closed') videoEncoder.close();
       } catch {
@@ -514,39 +616,43 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
     recorder.onstop = () => resolve(new Blob(chunks, { type: chosen.mime }));
   });
 
-  await prepareExportVideos(sequence, startTime, endTime, mediaMap);
-  compositor.render(w, h, sequence, startTime, mediaMap, { isPlaying: false, exactSeek: true });
-  await new Promise((r) => window.setTimeout(r, 180));
-  recorder.start(250);
-  const startWall = performance.now();
+  const fallbackPool = await prepareIsolatedExportVideos(sequence, startTime, endTime, mediaMap);
+  try {
+    compositor.render(w, h, sequence, startTime, mediaMap, { isPlaying: false, exactSeek: true, isExport: true });
+    await new Promise((r) => window.setTimeout(r, 180));
+    recorder.start(250);
+    const startWall = performance.now();
 
-  await new Promise<void>((resolve) => {
-    const tick = () => {
-      if (shouldAbort()) {
-        resolve();
-        return;
-      }
-      const elapsedSec = (performance.now() - startWall) / 1000;
-      const seqTime = startTime + elapsedSec;
-      if (elapsedSec >= duration) {
-        onProgress(totalFrames, totalFrames, 'Finalizing WebM');
-        resolve();
-        return;
-      }
-      compositor.render(w, h, sequence, seqTime, mediaMap, { isPlaying: true });
-      onProgress(Math.min(totalFrames, Math.round(elapsedSec * fps)), totalFrames, 'Recording WebM');
+    await new Promise<void>((resolve) => {
+      const tick = () => {
+        if (shouldAbort()) {
+          resolve();
+          return;
+        }
+        const elapsedSec = (performance.now() - startWall) / 1000;
+        const seqTime = startTime + elapsedSec;
+        if (elapsedSec >= duration) {
+          onProgress(totalFrames, totalFrames, 'Finalizing WebM');
+          resolve();
+          return;
+        }
+        compositor.render(w, h, sequence, seqTime, mediaMap, { isPlaying: true, isExport: true });
+        onProgress(Math.min(totalFrames, Math.round(elapsedSec * fps)), totalFrames, 'Recording WebM');
+        requestAnimationFrame(tick);
+      };
       requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  });
+    });
 
-  recorder.stop();
-  audioMix?.stop();
-  const blob = await donePromise;
-  return {
-    blob,
-    ext: chosen.ext,
-    mimeType: chosen.mime,
-    codecLabel: chosen.mime,
-  };
+    recorder.stop();
+    audioMix?.stop();
+    const blob = await donePromise;
+    return {
+      blob,
+      ext: chosen.ext,
+      mimeType: chosen.mime,
+      codecLabel: chosen.mime,
+    };
+  } finally {
+    fallbackPool.dispose();
+  }
 }

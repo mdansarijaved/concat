@@ -16,6 +16,7 @@ import {
   formatMbps,
 } from '../data/resolutionPresets';
 import { exportTimelineToVideo } from '../utils/mp4Exporter';
+import { playbackClock } from '../engine/playbackClock';
 
 interface ExportModalProps {
   projectName: string;
@@ -114,6 +115,9 @@ export function ExportModal({
       setDownloadUrl(null);
     }
     abortRef.current = false;
+    if (playbackClock.isPlaying) {
+      playbackClock.pause();
+    }
 
     let compositor: HybridCompositor | null = null;
 
