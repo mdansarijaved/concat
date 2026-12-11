@@ -170,10 +170,28 @@ export function VideoEditorApp() {
     };
   }, [activeSequence, mediaMap]);
 
-  // Start / stop real Web Audio & hardware-decoded HTMLVideoElements when playback changes
+  // Structural audio topology key: ONLY restart WebAudio BufferSources when timing/clips change,
+  // NEVER when grading colors, dragging masks, editing text, or riding Mixer Gain/Pan/Solo/EQ!
+  const audioTopologyKey = useMemo(() => {
+    const parts: string[] = [activeSequence.id];
+    for (const c of activeSequence.clips) {
+      if (c.type !== 'audio' && c.type !== 'video') continue;
+      parts.push(
+        `${c.id}:${c.trackId}:${c.mediaId || ''}:${c.startTime}:${c.duration}:${c.trimStart}:${c.audio?.speed ?? 1}:${c.disabled ? 1 : 0}:${c.audio?.eq?.compressor ? 1 : 0}:${c.audio?.fadeIn ?? 0}:${c.audio?.fadeOut ?? 0}`
+      );
+    }
+    return parts.join('|');
+  }, [activeSequence.id, activeSequence.clips]);
+
+  const activeSequenceRef = useRef(activeSequence);
+  const mediaMapRef = useRef(mediaMap);
+  activeSequenceRef.current = activeSequence;
+  mediaMapRef.current = mediaMap;
+
+  // Start / stop real Web Audio & hardware-decoded HTMLVideoElements ONLY when playback or audio topology changes
   useEffect(() => {
     if (isPlaying) {
-      audioEngine.startPlayback(activeSequence, playbackClock.time, mediaMap, shuttleRate);
+      audioEngine.startPlayback(activeSequenceRef.current, playbackClock.time, mediaMapRef.current, shuttleRate);
     } else {
       audioEngine.stopAll();
       mediaCache.pauseAllVideos();
@@ -184,7 +202,14 @@ export function VideoEditorApp() {
         mediaCache.pauseAllVideos();
       }
     };
-  }, [isPlaying, shuttleRate, activeSequence, mediaMap]);
+  }, [isPlaying, shuttleRate, audioTopologyKey]);
+
+  // Glitch-free live parameter automation for Track Gain, Pan, Solo, Mute, Clip Volume & 3-Band EQ!
+  useEffect(() => {
+    if (isPlaying) {
+      audioEngine.syncLiveMix(activeSequence);
+    }
+  }, [isPlaying, activeSequence]);
 
   useEffect(() => {
     audioEngine.setMasterMuted(masterMuted);

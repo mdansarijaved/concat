@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Volume2, VolumeX, X } from 'lucide-react';
 import { Sequence, Track } from '../types/editor';
 import { audioEngine } from '../utils/audioEngine';
@@ -34,33 +34,68 @@ export function AudioMixerDrawer({
   onClose,
 }: AudioMixerDrawerProps) {
   const [masterDb, setMasterDb] = useState<number>(() => audioEngine.getMasterGainDb());
-  const [meter, setMeter] = useState<{ left: number; right: number; peakDb: number }>({
-    left: 0,
-    right: 0,
-    peakDb: -Infinity,
-  });
-  const rafRef = useRef<number | null>(null);
+  const trackBarRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const masterBarLRef = useRef<HTMLDivElement>(null);
+  const masterBarRRef = useRef<HTMLDivElement>(null);
+  const masterPeakRef = useRef<HTMLDivElement>(null);
+  const smoothTrackRef = useRef<Map<string, number>>(new Map());
+  const smoothMasterRef = useRef({ l: 0, r: 0 });
+  const masterMutedRef = useRef(masterMuted);
+  masterMutedRef.current = masterMuted;
 
-  const mixerTracks = sequence.tracks.filter((t) => t.type === 'audio' || t.type === 'video');
-  const anySolo = mixerTracks.some((t) => Boolean(t.solo));
+  const mixerTracks = useMemo(
+    () => sequence.tracks.filter((t) => t.type === 'audio' || t.type === 'video'),
+    [sequence.tracks]
+  );
+  const mixerTracksRef = useRef(mixerTracks);
+  mixerTracksRef.current = mixerTracks;
 
+  // Zero-React-rerender 60fps direct-DOM PPM metering (independent per-track AnalyserNodes!)
   useEffect(() => {
-    let alive = true;
+    let rafId = 0;
     const tick = () => {
-      if (!alive) return;
-      const m = audioEngine.getMeterLevels();
-      setMeter((prev) => ({
-        left: m.left > prev.left ? m.left : prev.left * 0.86,
-        right: m.right > prev.right ? m.right : prev.right * 0.86,
-        peakDb: m.peakDb,
-      }));
-      rafRef.current = requestAnimationFrame(tick);
+      const muted = masterMutedRef.current;
+      const tracks = mixerTracksRef.current;
+      const anySolo = tracks.some((t) => Boolean(t.solo));
+
+      for (const trk of tracks) {
+        const el = trackBarRefs.current.get(trk.id);
+        if (!el) continue;
+        const trkMuted = muted || Boolean(trk.muted) || (anySolo && !trk.solo);
+        const raw = trkMuted ? 0 : audioEngine.getTrackMeterLevel(trk.id);
+        const prev = smoothTrackRef.current.get(trk.id) ?? 0;
+        const val = raw > prev ? raw : prev * 0.86;
+        smoothTrackRef.current.set(trk.id, val);
+        const pct = Math.round(clamp(val, 0, 1) * 100);
+        el.style.width = `${pct}%`;
+        el.style.background = val > 0.85 ? '#ef4444' : val > 0.65 ? '#f59e0b' : '#22c55e';
+      }
+
+      const m = muted ? { left: 0, right: 0, peakDb: -Infinity } : audioEngine.getMeterLevels();
+      const sm = smoothMasterRef.current;
+      sm.l = m.left > sm.l ? m.left : sm.l * 0.86;
+      sm.r = m.right > sm.r ? m.right : sm.r * 0.86;
+
+      if (masterBarLRef.current) {
+        masterBarLRef.current.style.width = `${Math.round(clamp(sm.l, 0, 1) * 100)}%`;
+        masterBarLRef.current.style.background =
+          sm.l > 0.88 ? '#ef4444' : sm.l > 0.68 ? 'linear-gradient(90deg, #22c55e, #f59e0b)' : '#22c55e';
+      }
+      if (masterBarRRef.current) {
+        masterBarRRef.current.style.width = `${Math.round(clamp(sm.r, 0, 1) * 100)}%`;
+        masterBarRRef.current.style.background =
+          sm.r > 0.88 ? '#ef4444' : sm.r > 0.68 ? 'linear-gradient(90deg, #22c55e, #f59e0b)' : '#22c55e';
+      }
+      if (masterPeakRef.current) {
+        masterPeakRef.current.textContent = `Peak ${
+          Number.isFinite(m.peakDb) ? `${m.peakDb.toFixed(1)} dBFS` : '-∞ dBFS'
+        }`;
+      }
+
+      rafId = requestAnimationFrame(tick);
     };
-    rafRef.current = requestAnimationFrame(tick);
-    return () => {
-      alive = false;
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
   }, []);
 
   const handleMasterDb = (db: number) => {
@@ -103,7 +138,7 @@ export function AudioMixerDrawer({
             Audio Track Mixer
           </span>
           <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-            {mixerTracks.length} {mixerTracks.length === 1 ? 'bus' : 'buses'} · Stereo Master · Real-Time WebAudio
+            {mixerTracks.length} {mixerTracks.length === 1 ? 'bus' : 'buses'} · Per-Track Analyser · Zero-Latency Live Mix
           </span>
         </div>
 
@@ -131,9 +166,6 @@ export function AudioMixerDrawer({
         {mixerTracks.map((track, idx) => {
           const gainDb = track.gainDb ?? 0;
           const pan = track.pan ?? 0;
-          const isMuted = Boolean(track.muted) || (anySolo && !track.solo);
-          const dbNorm = clamp((gainDb + 36) / 48, 0, 1);
-          const trackActivity = isMuted ? 0 : clamp((meter.left + meter.right) * 0.5 * dbNorm, 0, 1);
 
           return (
             <div
@@ -237,7 +269,7 @@ export function AudioMixerDrawer({
                 />
               </div>
 
-              {/* Track dB Gain Fader + Level Bar */}
+              {/* Track dB Gain Fader + Zero-Rerender Live Track Meter */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9.5, color: 'var(--text-muted)' }}>
                   <span>Gain</span>
@@ -256,15 +288,13 @@ export function AudioMixerDrawer({
                   onDoubleClick={() => onUpdateTrack(track.id, { gainDb: 0 }, true)}
                   onChange={(e) => onUpdateTrack(track.id, { gainDb: Number(e.target.value) }, false)}
                 />
-                {/* Compact Horizontal Peak Meter */}
                 <div style={{ height: 4, borderRadius: 2, background: '#09090b', overflow: 'hidden' }}>
                   <div
-                    style={{
-                      width: `${Math.round(trackActivity * 100)}%`,
-                      height: '100%',
-                      background: trackActivity > 0.85 ? '#ef4444' : trackActivity > 0.65 ? '#f59e0b' : '#22c55e',
-                      transition: 'width 40ms linear',
+                    ref={(el) => {
+                      if (el) trackBarRefs.current.set(track.id, el);
+                      else trackBarRefs.current.delete(track.id);
                     }}
+                    style={{ width: '0%', height: '100%', background: '#22c55e' }}
                   />
                 </div>
               </div>
@@ -321,37 +351,25 @@ export function AudioMixerDrawer({
             onChange={(e) => handleMasterDb(Number(e.target.value))}
           />
 
-          {/* Stereo L/R Master PPM Bars */}
+          {/* Stereo L/R Master PPM Bars (Zero React Rerenders!) */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 2 }}>
-            {[
-              ['L', meter.left],
-              ['R', meter.right],
-            ].map(([ch, val]) => {
-              const v = masterMuted ? 0 : (val as number);
-              return (
-                <div key={String(ch)} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <span style={{ fontSize: 8.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', width: 8 }}>
-                    {ch}
-                  </span>
-                  <div style={{ flex: 1, height: 5, borderRadius: 2, background: '#09090b', overflow: 'hidden' }}>
-                    <div
-                      style={{
-                        width: `${Math.round(clamp(v, 0, 1) * 100)}%`,
-                        height: '100%',
-                        background:
-                          v > 0.88
-                            ? '#ef4444'
-                            : v > 0.68
-                            ? 'linear-gradient(90deg, #22c55e, #f59e0b)'
-                            : '#22c55e',
-                      }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-            <div style={{ fontSize: 9, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', textAlign: 'right' }}>
-              Peak {Number.isFinite(meter.peakDb) ? `${meter.peakDb.toFixed(1)} dBFS` : '-∞ dBFS'}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <span style={{ fontSize: 8.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', width: 8 }}>L</span>
+              <div style={{ flex: 1, height: 5, borderRadius: 2, background: '#09090b', overflow: 'hidden' }}>
+                <div ref={masterBarLRef} style={{ width: '0%', height: '100%', background: '#22c55e' }} />
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <span style={{ fontSize: 8.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', width: 8 }}>R</span>
+              <div style={{ flex: 1, height: 5, borderRadius: 2, background: '#09090b', overflow: 'hidden' }}>
+                <div ref={masterBarRRef} style={{ width: '0%', height: '100%', background: '#22c55e' }} />
+              </div>
+            </div>
+            <div
+              ref={masterPeakRef}
+              style={{ fontSize: 9, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', textAlign: 'right' }}
+            >
+              Peak -∞ dBFS
             </div>
           </div>
         </div>
