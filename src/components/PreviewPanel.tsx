@@ -1112,6 +1112,216 @@ export function PreviewPanel({
             </>
           )}
 
+          {/* Direct On-Canvas DaVinci Power Window / GPU Shape Mask Gizmo */}
+          {activeSelectedVideoClip &&
+            activeSelectedVideoClip.mask &&
+            activeSelectedVideoClip.mask.mode !== 'none' &&
+            !splitCompare && (() => {
+              const mk = activeSelectedVideoClip.mask;
+              const cxPx = mk.cx * displayBox.width;
+              const cyPx = mk.cy * displayBox.height;
+              const rxPx = mk.rx * displayBox.width;
+              const ryPx = mk.ry * displayBox.height;
+              const fPx = (mk.feather / 100) * 0.45 * displayBox.height;
+
+              const startMaskDrag = (
+                e: React.MouseEvent,
+                kind: 'move' | 'rx' | 'ry' | 'rot'
+              ) => {
+                e.stopPropagation();
+                e.preventDefault();
+                const clipId = activeSelectedVideoClip.id;
+                const startX = e.clientX;
+                const startY = e.clientY;
+                const orig = { ...mk };
+                const rad = (orig.rotation * Math.PI) / 180;
+                const cosR = Math.cos(rad);
+                const sinR = Math.sin(rad);
+
+                const onMove = (ev: MouseEvent) => {
+                  const dx = ev.clientX - startX;
+                  const dy = ev.clientY - startY;
+                  if (kind === 'move') {
+                    const ncx = clamp(orig.cx + dx / Math.max(1, displayBox.width), 0.03, 0.97);
+                    const ncy = clamp(orig.cy + dy / Math.max(1, displayBox.height), 0.03, 0.97);
+                    onUpdateClip(clipId, (c) => ({ ...c, mask: { ...orig, cx: ncx, cy: ncy } }), false);
+                  } else if (kind === 'rx') {
+                    const localDx = dx * cosR + dy * sinR;
+                    const nrx = clamp(orig.rx + localDx / Math.max(1, displayBox.width), 0.05, 0.96);
+                    onUpdateClip(clipId, (c) => ({ ...c, mask: { ...orig, rx: nrx } }), false);
+                  } else if (kind === 'ry') {
+                    const localDy = -dx * sinR + dy * cosR;
+                    const nry = clamp(orig.ry + localDy / Math.max(1, displayBox.height), 0.05, 0.96);
+                    onUpdateClip(clipId, (c) => ({ ...c, mask: { ...orig, ry: nry } }), false);
+                  } else {
+                    const shell = canvasHostRef.current?.getBoundingClientRect();
+                    if (!shell) return;
+                    const mx = ev.clientX - shell.left - cxPx;
+                    const my = ev.clientY - shell.top - cyPx;
+                    const deg = Math.round((Math.atan2(my, mx) * 180) / Math.PI + 90);
+                    const normDeg = ((deg + 180) % 360 + 360) % 360 - 180;
+                    onUpdateClip(clipId, (c) => ({ ...c, mask: { ...orig, rotation: normDeg } }), false);
+                  }
+                };
+                const onUp = () => {
+                  window.removeEventListener('mousemove', onMove);
+                  window.removeEventListener('mouseup', onUp);
+                  onCommitDragHistory();
+                };
+                window.addEventListener('mousemove', onMove);
+                window.addEventListener('mouseup', onUp);
+              };
+
+              return (
+                <svg
+                  width={displayBox.width}
+                  height={displayBox.height}
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    zIndex: 22,
+                    pointerEvents: 'none',
+                    overflow: 'visible',
+                  }}
+                >
+                  <g transform={`translate(${cxPx}, ${cyPx}) rotate(${mk.rotation})`}>
+                    {mk.mode === 'ellipse' && (
+                      <>
+                        {fPx > 2 && (
+                          <ellipse
+                            cx={0}
+                            cy={0}
+                            rx={rxPx + fPx}
+                            ry={ryPx + fPx}
+                            fill="none"
+                            stroke="rgba(245, 158, 11, 0.35)"
+                            strokeDasharray="3 4"
+                            strokeWidth={1}
+                          />
+                        )}
+                        <ellipse
+                          cx={0}
+                          cy={0}
+                          rx={rxPx}
+                          ry={ryPx}
+                          fill="none"
+                          stroke="#f59e0b"
+                          strokeWidth={1.6}
+                        />
+                      </>
+                    )}
+                    {mk.mode === 'rectangle' && (
+                      <>
+                        {fPx > 2 && (
+                          <rect
+                            x={-(rxPx + fPx)}
+                            y={-(ryPx + fPx)}
+                            width={(rxPx + fPx) * 2}
+                            height={(ryPx + fPx) * 2}
+                            fill="none"
+                            stroke="rgba(245, 158, 11, 0.35)"
+                            strokeDasharray="3 4"
+                            strokeWidth={1}
+                          />
+                        )}
+                        <rect
+                          x={-rxPx}
+                          y={-ryPx}
+                          width={rxPx * 2}
+                          height={ryPx * 2}
+                          fill="none"
+                          stroke="#f59e0b"
+                          strokeWidth={1.6}
+                        />
+                      </>
+                    )}
+                    {mk.mode === 'linear' && (
+                      <>
+                        <line
+                          x1={-displayBox.width}
+                          y1={0}
+                          x2={displayBox.width}
+                          y2={0}
+                          stroke="#f59e0b"
+                          strokeWidth={1.6}
+                        />
+                        {fPx > 2 && (
+                          <>
+                            <line x1={-displayBox.width} y1={-fPx} x2={displayBox.width} y2={-fPx} stroke="rgba(245,158,11,0.4)" strokeDasharray="4 4" strokeWidth={1} />
+                            <line x1={-displayBox.width} y1={fPx} x2={displayBox.width} y2={fPx} stroke="rgba(245,158,11,0.4)" strokeDasharray="4 4" strokeWidth={1} />
+                          </>
+                        )}
+                      </>
+                    )}
+
+                    {/* Rotation Stem & Knob */}
+                    <line
+                      x1={0}
+                      y1={mk.mode === 'linear' ? 0 : -ryPx}
+                      x2={0}
+                      y2={(mk.mode === 'linear' ? 0 : -ryPx) - 20}
+                      stroke="#f59e0b"
+                      strokeWidth={1.2}
+                    />
+                    <circle
+                      cx={0}
+                      cy={(mk.mode === 'linear' ? 0 : -ryPx) - 22}
+                      r={4.5}
+                      fill="#141414"
+                      stroke="#f59e0b"
+                      strokeWidth={1.6}
+                      style={{ pointerEvents: 'all', cursor: 'grab' }}
+                      onMouseDown={(e) => startMaskDrag(e, 'rot')}
+                    />
+
+                    {/* Right & Bottom Resize Handles for Ellipse / Rectangle */}
+                    {mk.mode !== 'linear' && (
+                      <>
+                        <rect
+                          x={rxPx - 4}
+                          y={-4}
+                          width={8}
+                          height={8}
+                          rx={1.5}
+                          fill="#141414"
+                          stroke="#f59e0b"
+                          strokeWidth={1.5}
+                          style={{ pointerEvents: 'all', cursor: 'ew-resize' }}
+                          onMouseDown={(e) => startMaskDrag(e, 'rx')}
+                        />
+                        <rect
+                          x={-4}
+                          y={ryPx - 4}
+                          width={8}
+                          height={8}
+                          rx={1.5}
+                          fill="#141414"
+                          stroke="#f59e0b"
+                          strokeWidth={1.5}
+                          style={{ pointerEvents: 'all', cursor: 'ns-resize' }}
+                          onMouseDown={(e) => startMaskDrag(e, 'ry')}
+                        />
+                      </>
+                    )}
+
+                    {/* Center Move Crosshair Handle */}
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={6}
+                      fill="rgba(245, 158, 11, 0.22)"
+                      stroke="#f59e0b"
+                      strokeWidth={1.5}
+                      style={{ pointerEvents: 'all', cursor: 'move' }}
+                      onMouseDown={(e) => startMaskDrag(e, 'move')}
+                    />
+                    <line x1={-4} y1={0} x2={4} y2={0} stroke="#f59e0b" strokeWidth={1.2} />
+                    <line x1={0} y1={-4} x2={0} y2={4} stroke="#f59e0b" strokeWidth={1.2} />
+                  </g>
+                </svg>
+              );
+            })()}
+
           {/* Direct On-Canvas Video Transform Box (Pan / Scale / Rotate / PiP) */}
           {activeSelectedVideoClip && !splitCompare && (
             <div

@@ -42,6 +42,10 @@ struct LayerUniforms {
   chroma0: vec4<f32>,
   // x: similarity, y: smoothness, z: spill, w: cornerRadius (0..0.5)
   chroma1: vec4<f32>,
+  // x: maskCx, y: maskCy, z: maskRx, w: maskRy
+  mask0: vec4<f32>,
+  // x: maskMode (0=none,1=ellipse,2=rect,3=linear), y: maskRotRad, z: maskFeather (0..1), w: maskInvert (0/1)
+  mask1: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: LayerUniforms;
@@ -134,6 +138,38 @@ fn applyCropAndChroma(inCol: vec4<f32>, uv: vec2<f32>, screenUv: vec2<f32>) -> v
       let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
       rgb = mix(rgb, vec3<f32>(luma), clamp(spillFactor, 0.0, 0.85));
     }
+  }
+
+  // GPU Shape Mask / Power Window (Ellipse, Rectangle, Linear Gradient + Feather + Invert)
+  let maskMode = i32(round(u.mask1.x));
+  if (maskMode > 0) {
+    let aspect = u.transition.w;
+    let rel = screenUv - u.mask0.xy;
+    let p = vec2<f32>(rel.x * aspect, rel.y);
+    let rot = u.mask1.y;
+    let cr = cos(rot);
+    let sr = sin(rot);
+    let q = vec2<f32>(p.x * cr + p.y * sr, -p.x * sr + p.y * cr);
+    let arx = max(0.01, u.mask0.z * aspect);
+    let ary = max(0.01, u.mask0.w);
+
+    var mDist = 0.0;
+    if (maskMode == 1) {
+      let ep = vec2<f32>(q.x / arx, q.y / ary);
+      mDist = (length(ep) - 1.0) * min(arx, ary);
+    } else if (maskMode == 2) {
+      let dBox = abs(q) - vec2<f32>(arx, ary);
+      mDist = length(max(dBox, vec2<f32>(0.0))) + min(max(dBox.x, dBox.y), 0.0);
+    } else {
+      mDist = q.y;
+    }
+
+    let fw = max(0.002, u.mask1.z * 0.45);
+    var mAlpha = 1.0 - smoothstep(-fw, fw, mDist);
+    if (u.mask1.w > 0.5) {
+      mAlpha = 1.0 - mAlpha;
+    }
+    alpha *= mAlpha;
   }
 
   return vec4<f32>(rgb, alpha);
@@ -921,7 +957,7 @@ export class HybridCompositor {
       this.layerUniformPool.push(
         device.createBuffer({
           label: `LayerUniform_${i}`,
-          size: 96, // 6 * vec4<f32> = 96 bytes
+          size: 128, // 8 * vec4<f32> = 128 bytes
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         })
       );
@@ -1305,6 +1341,15 @@ export class HybridCompositor {
       const crop = tr.crop || { top: 0, right: 0, bottom: 0, left: 0, radius: 0 };
       const ck = clip.chromaKey;
       const [kr, kg, kb] = parseHexColorRgb(ck?.color || '#00d26a');
+      const mk = clip.mask;
+      const maskModeNum =
+        !mk || mk.mode === 'none'
+          ? 0
+          : mk.mode === 'ellipse'
+          ? 1
+          : mk.mode === 'rectangle'
+          ? 2
+          : 3;
 
       const uBuf = this.layerUniformPool[uniformCursor++];
       const data = new Float32Array([
@@ -1314,6 +1359,8 @@ export class HybridCompositor {
         clamp(crop.left / 100, 0, 0.45), clamp(crop.top / 100, 0, 0.45), clamp(crop.right / 100, 0, 0.45), clamp(crop.bottom / 100, 0, 0.45),
         kr, kg, kb, ck?.enabled ? 1 : 0,
         clamp((ck?.similarity ?? 34) / 100, 0.02, 0.85), clamp((ck?.smoothness ?? 14) / 100, 0.01, 0.5), clamp((ck?.spill ?? 45) / 100, 0, 1), clamp(crop.radius / 100, 0, 0.5),
+        mk?.cx ?? 0.5, mk?.cy ?? 0.5, clamp(mk?.rx ?? 0.35, 0.04, 0.98), clamp(mk?.ry ?? 0.35, 0.04, 0.98),
+        maskModeNum, ((mk?.rotation ?? 0) * Math.PI) / 180, clamp((mk?.feather ?? 15) / 100, 0, 1), mk?.invert ? 1 : 0,
       ]);
       device.queue.writeBuffer(uBuf, 0, data);
 
@@ -1408,6 +1455,8 @@ export class HybridCompositor {
         1.05, 0, 0, canvasAspect,
         0, 0, 0, 0,
         0, 0, 0, 0,
+        0, 0, 0, 0,
+        0.5, 0.5, 0.35, 0.35,
         0, 0, 0, 0,
       ]);
       device.queue.writeBuffer(uBuf, 0, data);

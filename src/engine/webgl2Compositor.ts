@@ -57,6 +57,8 @@ precision highp float;
 uniform sampler2D u_tex;
 uniform vec4 u_transform1; // rotRad, opacity, flipH, flipV
 uniform vec4 u_transition; // wipeFrac, dipDark, blurAmt, aspect
+uniform vec4 u_mask0; // cx, cy, rx, ry
+uniform vec4 u_mask1; // mode, rotRad, feather, invert
 
 in vec2 v_uv;
 in vec2 v_screenUv;
@@ -85,6 +87,33 @@ void main() {
   float dip = clamp(u_transition.y, 0.0, 1.0);
   vec3 rgb = col.rgb * (1.0 - dip);
   float alpha = col.a * u_transform1.y;
+
+  int maskMode = int(floor(u_mask1.x + 0.5));
+  if (maskMode > 0) {
+    float aspect = u_transition.w;
+    vec2 rel = v_screenUv - u_mask0.xy;
+    vec2 p = vec2(rel.x * aspect, rel.y);
+    float cr = cos(u_mask1.y);
+    float sr = sin(u_mask1.y);
+    vec2 q = vec2(p.x * cr + p.y * sr, -p.x * sr + p.y * cr);
+    float arx = max(0.01, u_mask0.z * aspect);
+    float ary = max(0.01, u_mask0.w);
+    float mDist = 0.0;
+    if (maskMode == 1) {
+      vec2 ep = vec2(q.x / arx, q.y / ary);
+      mDist = (length(ep) - 1.0) * min(arx, ary);
+    } else if (maskMode == 2) {
+      vec2 dBox = abs(q) - vec2(arx, ary);
+      mDist = length(max(dBox, vec2(0.0))) + min(max(dBox.x, dBox.y), 0.0);
+    } else {
+      mDist = q.y;
+    }
+    float fw = max(0.002, u_mask1.z * 0.45);
+    float mAlpha = 1.0 - smoothstep(-fw, fw, mDist);
+    if (u_mask1.w > 0.5) mAlpha = 1.0 - mAlpha;
+    alpha *= mAlpha;
+  }
+
   fragColor = vec4(rgb, alpha);
 }
 `;
@@ -862,6 +891,8 @@ export class WebGL2Compositor {
     const uT1 = gl.getUniformLocation(this.layerProg, 'u_transform1');
     const uTr = gl.getUniformLocation(this.layerProg, 'u_transition');
     const uTex = gl.getUniformLocation(this.layerProg, 'u_tex');
+    const uM0 = gl.getUniformLocation(this.layerProg, 'u_mask0');
+    const uM1 = gl.getUniformLocation(this.layerProg, 'u_mask1');
 
     for (const clip of activeVisuals) {
       const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
@@ -953,6 +984,17 @@ export class WebGL2Compositor {
         tr.flipV ? -1 : 1
       );
       gl.uniform4f(uTr, wipeFraction, dipDarkness, transBlur, canvasAspect);
+      const mk = clip.mask;
+      const maskModeNum =
+        !mk || mk.mode === 'none'
+          ? 0
+          : mk.mode === 'ellipse'
+          ? 1
+          : mk.mode === 'rectangle'
+          ? 2
+          : 3;
+      gl.uniform4f(uM0, mk?.cx ?? 0.5, mk?.cy ?? 0.5, clamp(mk?.rx ?? 0.35, 0.04, 0.98), clamp(mk?.ry ?? 0.35, 0.04, 0.98));
+      gl.uniform4f(uM1, maskModeNum, ((mk?.rotation ?? 0) * Math.PI) / 180, clamp((mk?.feather ?? 15) / 100, 0, 1), mk?.invert ? 1 : 0);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 
@@ -1041,6 +1083,8 @@ export class WebGL2Compositor {
           1
         );
         gl.uniform4f(uTr, 1.05, 0, 0, canvasAspect);
+        gl.uniform4f(uM0, 0.5, 0.5, 0.35, 0.35);
+        gl.uniform4f(uM1, 0, 0, 0, 0);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
       }
     }

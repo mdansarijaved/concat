@@ -18,6 +18,8 @@ import {
 import {
   AnimatableProp,
   EffectPresetId,
+  MaskMode,
+  MaskProps,
   MediaItem,
   Sequence,
   TimelineClip,
@@ -138,6 +140,7 @@ export function InspectorPanel({
   const [hslOpen, setHslOpen] = useState(true);
   const [opticalOpen, setOpticalOpen] = useState(true);
   const [cropOpen, setCropOpen] = useState(false);
+  const [maskOpen, setMaskOpen] = useState(true);
   const [chromaOpen, setChromaOpen] = useState(false);
   const [hexDraftColor, setHexDraftColor] = useState('ffffff');
   const [hexDraftBg, setHexDraftBg] = useState('000000');
@@ -1033,6 +1036,23 @@ export function InspectorPanel({
             smoothness: 14,
             spill: 45,
           };
+          const mask: MaskProps = selectedClip.mask || {
+            mode: 'none',
+            cx: 0.5,
+            cy: 0.5,
+            rx: 0.34,
+            ry: 0.36,
+            rotation: 0,
+            feather: 14,
+            invert: false,
+          };
+          const patchMask = (patch: Partial<MaskProps>, record = true) => {
+            onUpdateClip(
+              selectedClip.id,
+              (c) => ({ ...c, mask: { ...mask, ...patch } }),
+              record
+            );
+          };
 
           const patchAnimated = (prop: 'scale' | 'rotation' | 'opacity', val: number) => {
             onUpdateClip(
@@ -1211,6 +1231,160 @@ export function InspectorPanel({
                     </div>
                   ))}
                 </>
+              )}
+
+              {/* GPU Shape Mask / Power Window (DaVinci / Premiere / Photoshop) */}
+              <div style={{ height: 1, background: 'var(--border-panel)', margin: '4px 0' }} />
+              <button className="inspector-section-toggle" onClick={() => setMaskOpen((v) => !v)}>
+                <span>GPU Shape Mask (Power Window)</span>
+                {maskOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
+              </button>
+              {maskOpen && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '2px 0 4px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4 }}>
+                    {(
+                      [
+                        ['none', 'Off'],
+                        ['ellipse', 'Ellipse'],
+                        ['rectangle', 'Rect'],
+                        ['linear', 'Gradient'],
+                      ] as [MaskMode, string][]
+                    ).map(([mId, mLabel]) => {
+                      const active = mask.mode === mId;
+                      return (
+                        <button
+                          key={mId}
+                          type="button"
+                          className="anim-preset-chip"
+                          style={{
+                            justifyContent: 'center',
+                            padding: '4px 4px',
+                            borderColor: active ? '#f59e0b' : undefined,
+                            color: active ? '#f59e0b' : undefined,
+                            background: active ? 'rgba(245, 158, 11, 0.12)' : undefined,
+                          }}
+                          onClick={() => patchMask({ mode: mId })}
+                        >
+                          {mLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {mask.mode !== 'none' && (
+                    <>
+                      <div className="prop-row">
+                        <span className="prop-label">Feather</span>
+                        <div className="prop-control">
+                          <input
+                            type="range"
+                            className="studio-range"
+                            min={0}
+                            max={100}
+                            value={Math.round(mask.feather)}
+                            title="Double-click to reset Feather"
+                            onDoubleClick={() => patchMask({ feather: 14 })}
+                            onChange={(e) => patchMask({ feather: Number(e.target.value) }, false)}
+                          />
+                          <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>{Math.round(mask.feather)}%</span>
+                        </div>
+                      </div>
+
+                      {mask.mode !== 'linear' && (
+                        <>
+                          <div className="prop-row">
+                            <span className="prop-label">Width</span>
+                            <div className="prop-control">
+                              <input
+                                type="range"
+                                className="studio-range"
+                                min={6}
+                                max={95}
+                                value={Math.round(mask.rx * 100)}
+                                onDoubleClick={() => patchMask({ rx: 0.34 })}
+                                onChange={(e) => patchMask({ rx: Number(e.target.value) / 100 }, false)}
+                              />
+                              <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>{Math.round(mask.rx * 100)}%</span>
+                            </div>
+                          </div>
+                          <div className="prop-row">
+                            <span className="prop-label">Height</span>
+                            <div className="prop-control">
+                              <input
+                                type="range"
+                                className="studio-range"
+                                min={6}
+                                max={95}
+                                value={Math.round(mask.ry * 100)}
+                                onDoubleClick={() => patchMask({ ry: 0.36 })}
+                                onChange={(e) => patchMask({ ry: Number(e.target.value) / 100 }, false)}
+                              />
+                              <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>{Math.round(mask.ry * 100)}%</span>
+                            </div>
+                          </div>
+                        </>
+                      )}
+
+                      <div className="prop-row">
+                        <span className="prop-label">Rotation</span>
+                        <div className="prop-control">
+                          <input
+                            type="range"
+                            className="studio-range"
+                            min={-180}
+                            max={180}
+                            value={Math.round(mask.rotation)}
+                            onDoubleClick={() => patchMask({ rotation: 0 })}
+                            onChange={(e) => patchMask({ rotation: Number(e.target.value) }, false)}
+                          />
+                          <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>{Math.round(mask.rotation)}°</span>
+                        </div>
+                      </div>
+
+                      <div className="prop-row">
+                        <span className="prop-label">Center X / Y</span>
+                        <div style={{ display: 'flex', gap: 6, flex: 1, alignItems: 'center' }}>
+                          <input
+                            type="range"
+                            className="studio-range"
+                            min={5}
+                            max={95}
+                            value={Math.round(mask.cx * 100)}
+                            title="Mask Center X"
+                            onDoubleClick={() => patchMask({ cx: 0.5 })}
+                            onChange={(e) => patchMask({ cx: Number(e.target.value) / 100 }, false)}
+                          />
+                          <input
+                            type="range"
+                            className="studio-range"
+                            min={5}
+                            max={95}
+                            value={Math.round(mask.cy * 100)}
+                            title="Mask Center Y"
+                            onDoubleClick={() => patchMask({ cy: 0.5 })}
+                            onChange={(e) => patchMask({ cy: Number(e.target.value) / 100 }, false)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="prop-row">
+                        <span className="prop-label">Invert Mask</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <ToggleSwitch checked={mask.invert} onChange={(v) => patchMask({ invert: v })} ariaLabel="Invert GPU Mask" />
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 20, height: 20 }}
+                            title="Reset mask shape"
+                            onClick={() => patchMask({ cx: 0.5, cy: 0.5, rx: 0.34, ry: 0.36, rotation: 0, feather: 14, invert: false })}
+                          >
+                            <RotateCcw size={10.5} />
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
               )}
 
               {/* GPU Chroma Key (Green/Blue Screen) */}

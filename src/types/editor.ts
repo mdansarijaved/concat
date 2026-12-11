@@ -116,6 +116,19 @@ export interface ChromaKeyProps {
   spill: number; // 0..100
 }
 
+export type MaskMode = 'none' | 'ellipse' | 'rectangle' | 'linear';
+
+export interface MaskProps {
+  mode: MaskMode;
+  cx: number; // 0..1 normalized screen X
+  cy: number; // 0..1 normalized screen Y
+  rx: number; // 0.05..0.95 normalized half-width
+  ry: number; // 0.05..0.95 normalized half-height
+  rotation: number; // -180..180 degrees
+  feather: number; // 0..100 (%)
+  invert: boolean;
+}
+
 export interface TransformProps {
   x: number; // normalized offset from center (-0.5..0.5)
   y: number; // normalized offset from center (-0.5..0.5)
@@ -210,6 +223,7 @@ export interface TimelineClip {
   textStyle?: TextStyle;
   transform?: TransformProps;
   chromaKey?: ChromaKeyProps;
+  mask?: MaskProps;
   effect?: EffectProps;
   audio?: AudioProps;
   transitionIn?: ClipTransition;
