@@ -15,7 +15,21 @@ class MediaCacheManager {
   private cache = new Map<string, LoadedMediaAsset>();
   private audioBuffers = new Map<string, AudioBuffer>();
   private decodingAudioIds = new Set<string>();
+  private preloadedThumbs = new Set<string>();
+  private decodeCtx: AudioContext | null = null;
   private listeners = new Set<() => void>();
+
+  getDecodeAudioContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.decodeCtx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+      this.decodeCtx = new AudioCtx();
+    }
+    return this.decodeCtx;
+  }
 
   subscribe(fn: () => void): () => void {
     this.listeners.add(fn);
@@ -171,19 +185,15 @@ class MediaCacheManager {
       .then((res) => (res.ok ? res.arrayBuffer() : null))
       .then((arr) => {
         if (!arr) return;
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
+        const ctx = this.getDecodeAudioContext();
+        if (!ctx) return;
         return ctx
           .decodeAudioData(arr)
           .then((decoded) => {
             this.setAudioBuffer(item.id, decoded);
-            ctx.close().catch(() => {});
           })
           .catch(() => {
-            ctx.close().catch(() => {});
+            this.decodingAudioIds.delete(item.id);
           });
       })
       .catch(() => {
@@ -202,8 +212,9 @@ class MediaCacheManager {
         return;
       }
       if (item.kind === 'video' && activeMediaIds && !activeMediaIds.has(item.id)) {
-        // Only preload lightweight poster image for inactive 4K videos until dragged onto timeline
-        if (item.thumbnailUrl) {
+        // Only preload lightweight poster image once for inactive 4K videos until dragged onto timeline
+        if (item.thumbnailUrl && !this.preloadedThumbs.has(item.thumbnailUrl)) {
+          this.preloadedThumbs.add(item.thumbnailUrl);
           const img = new Image();
           img.src = item.thumbnailUrl;
         }
@@ -244,15 +255,23 @@ async function extractVideoMetaAndThumbnails(
 
       const captureAt = (t: number) =>
         new Promise<string>((res) => {
-          const onSeeked = () => {
+          let settled = false;
+          const finish = (dataUrl: string) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
             video.removeEventListener('seeked', onSeeked);
+            res(dataUrl);
+          };
+          const onSeeked = () => {
             if (ctx) {
               ctx.drawImage(video, 0, 0, thumbW, thumbH);
-              res(canvas.toDataURL('image/jpeg', 0.72));
+              finish(canvas.toDataURL('image/jpeg', 0.72));
             } else {
-              res('');
+              finish('');
             }
           };
+          const timer = window.setTimeout(() => finish(''), 1400);
           video.addEventListener('seeked', onSeeked);
           video.currentTime = Math.min(Math.max(0.05, t), Math.max(0.05, duration - 0.1));
         });
@@ -265,6 +284,13 @@ async function extractVideoMetaAndThumbnails(
         }
       } catch {
         // fallback if seeking fails
+      } finally {
+        // Release hardware video decoder & scratch canvas immediately
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+        canvas.width = 0;
+        canvas.height = 0;
       }
 
       resolve({
@@ -285,11 +311,8 @@ async function decodeAudioBufferAndWaveform(
   mediaId: string
 ): Promise<{ duration: number; waveform: number[] } | null> {
   try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return null;
-    const ctx = new AudioCtx();
+    const ctx = mediaCache.getDecodeAudioContext();
+    if (!ctx) return null;
     const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
     mediaCache.setAudioBuffer(mediaId, decoded);
 
@@ -311,7 +334,6 @@ async function decodeAudioBufferAndWaveform(
     }
 
     const normalized = waveform.map((v) => Math.max(0.06, Math.min(1, v / peakMax)));
-    await ctx.close();
     return {
       duration: decoded.duration || 8,
       waveform: normalized,

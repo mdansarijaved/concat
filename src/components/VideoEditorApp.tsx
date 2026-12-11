@@ -127,13 +127,25 @@ export function VideoEditorApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Debounced auto-save to localStorage whenever project state mutates
+  // Debounced + idle-scheduled auto-save so localStorage JSON serialization never hitches 60fps playback
   useEffect(() => {
     if (!hydratedRef.current) return;
-    const id = window.setTimeout(() => {
-      saveProjectToStorage(state);
-    }, 600);
-    return () => window.clearTimeout(id);
+    let idleId: number | null = null;
+    const timerId = window.setTimeout(() => {
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      if (typeof ric === 'function') {
+        idleId = ric(() => saveProjectToStorage(state), { timeout: 1500 });
+      } else {
+        saveProjectToStorage(state);
+      }
+    }, 800);
+    return () => {
+      window.clearTimeout(timerId);
+      const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+      if (idleId !== null && typeof cic === 'function') {
+        cic(idleId);
+      }
+    };
   }, [state]);
 
   // Preload active sequence 4K media cleanly (avoids wasted prefetch bandwidth on unused clips)
