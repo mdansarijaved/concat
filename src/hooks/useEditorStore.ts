@@ -1044,7 +1044,7 @@ export function useEditorStore() {
                 ...DEFAULT_TEXT_STYLE,
                 fontFamily: 'Syne',
                 fontWeight: 800,
-                fontSize: idx === 0 || idx === chapterTitles.length - 1 ? 8.2 : 6.4,
+                fontSize: idx === 0 ? 5.6 : idx === chapterTitles.length - 1 ? 6.4 : 5.4,
                 background: idx !== 0 && idx !== chapterTitles.length - 1,
                 backgroundColor: '#000000',
                 backgroundOpacity: 72,
