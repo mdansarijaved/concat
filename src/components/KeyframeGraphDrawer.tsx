@@ -62,9 +62,22 @@ export function KeyframeGraphDrawer({
   onCommitDragHistory,
   onClose,
 }: KeyframeGraphDrawerProps) {
+  const graphWrapRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const playheadLineRef = useRef<SVGLineElement>(null);
+  const [graphWidth, setGraphWidth] = useState(720);
   const [selectedKfId, setSelectedKfId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const el = graphWrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = Math.round(entries[0]?.contentRect.width || 720);
+      if (w > 120) setGraphWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [clip?.id]);
   const [dragHud, setDragHud] = useState<{ x: number; y: number; text: string } | null>(null);
 
   const availableProps = useMemo<PropMeta[]>(() => {
@@ -123,13 +136,13 @@ export function KeyframeGraphDrawer({
     return [lo - pad, hi + pad];
   }, [meta.min, meta.max, keyframes]);
 
-  const W = 720;
+  const W = graphWidth;
   const H = 124;
-  const padL = 38;
-  const padR = 14;
+  const padL = 42;
+  const padR = 16;
   const padT = 12;
   const padB = 18;
-  const plotW = W - padL - padR;
+  const plotW = Math.max(60, W - padL - padR);
   const plotH = H - padT - padB;
 
   const timeToX = (t: number) => padL + clamp(t / duration, 0, 1) * plotW;
@@ -479,11 +492,10 @@ export function KeyframeGraphDrawer({
             })}
           </div>
 
-          <div style={{ flex: 1, position: 'relative', overflow: 'hidden', padding: '4px 6px' }}>
+          <div ref={graphWrapRef} style={{ flex: 1, position: 'relative', overflow: 'hidden', padding: '4px 6px' }}>
             <svg
               ref={svgRef}
               viewBox={`0 0 ${W} ${H}`}
-              preserveAspectRatio="none"
               style={{
                 width: '100%',
                 height: '100%',
