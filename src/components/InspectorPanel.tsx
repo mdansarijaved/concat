@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   AnimatableProp,
+  BlendMode,
   EffectPresetId,
   MaskMode,
   MaskProps,
@@ -1146,6 +1147,24 @@ export function InspectorPanel({
                   <button className={`tool-btn ${evalTr.flipV ? 'active' : ''}`} title="Flip Vertical" onClick={() => patchTr({ flipV: !evalTr.flipV })}>
                     <FlipVertical2 size={14} />
                   </button>
+                </div>
+              </div>
+
+              <div className="prop-row">
+                <span className="prop-label">Blend Mode</span>
+                <div className="prop-control">
+                  <StudioSelect
+                    ariaLabel="GPU Blend Mode"
+                    value={evalTr.blendMode || 'normal'}
+                    options={[
+                      { value: 'normal', label: 'Normal' },
+                      { value: 'screen', label: 'Screen (Lighten)' },
+                      { value: 'multiply', label: 'Multiply (Darken)' },
+                      { value: 'add', label: 'Linear Dodge (Add)' },
+                      { value: 'overlay', label: 'Overlay Contrast' },
+                    ]}
+                    onChange={(val) => patchTr({ blendMode: val as BlendMode })}
+                  />
                 </div>
               </div>
 

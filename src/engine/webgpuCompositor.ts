@@ -1,4 +1,5 @@
 import {
+  BlendMode,
   MediaItem,
   RenderBackend,
   Sequence,
@@ -773,11 +774,18 @@ export class HybridCompositor {
   private device: GPUDevice | null = null;
   private gpuCtx: GPUCanvasContext | null = null;
   private sampler: GPUSampler | null = null;
+  private layer2DModule: GPUShaderModule | null = null;
+  private layerExtModule: GPUShaderModule | null = null;
   private layer2DPipeline: GPURenderPipeline | null = null;
   private layerExtPipeline: GPURenderPipeline | null = null;
+  private blend2DPipelines = new Map<BlendMode, GPURenderPipeline>();
+  private blendExtPipelines = new Map<BlendMode, GPURenderPipeline>();
   private postGradePipeline: GPURenderPipeline | null = null;
   private textOverlayPipeline: GPURenderPipeline | null = null;
+  private postBindGroup: GPUBindGroup | null = null;
   private gradeUniformBuf: GPUBuffer | null = null;
+  private gradeScratch = new Float32Array(76);
+  private layerScratch = new Float32Array(32);
   private layerUniformPool: GPUBuffer[] = [];
   private sceneTexture: GPUTexture | null = null;
   private curveLutTexture: GPUTexture | null = null;
@@ -894,6 +902,11 @@ export class HybridCompositor {
     const layer2DModule = device.createShaderModule({ label: 'Layer2DShader', code: LAYER_2D_WGSL });
     const layerExtModule = device.createShaderModule({ label: 'LayerExtShader', code: LAYER_EXTERNAL_WGSL });
     const postModule = device.createShaderModule({ label: 'PostGrade4KShader', code: POST_GRADE_WGSL });
+    this.layer2DModule = layer2DModule;
+    this.layerExtModule = layerExtModule;
+    this.blend2DPipelines.clear();
+    this.blendExtPipelines.clear();
+    this.postBindGroup = null;
 
     const alphaBlend = {
       color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
@@ -907,6 +920,7 @@ export class HybridCompositor {
       fragment: { module: layer2DModule, entryPoint: 'fs_main', targets: [{ format: 'rgba8unorm', blend: alphaBlend }] },
       primitive: { topology: 'triangle-list' },
     });
+    this.blend2DPipelines.set('normal', this.layer2DPipeline);
 
     this.layerExtPipeline = device.createRenderPipeline({
       label: 'LayerExternalVideoPipeline',
@@ -915,6 +929,7 @@ export class HybridCompositor {
       fragment: { module: layerExtModule, entryPoint: 'fs_main', targets: [{ format: 'rgba8unorm', blend: alphaBlend }] },
       primitive: { topology: 'triangle-list' },
     });
+    this.blendExtPipelines.set('normal', this.layerExtPipeline);
 
     this.postGradePipeline = device.createRenderPipeline({
       label: 'PostGradePipeline',
@@ -964,6 +979,37 @@ export class HybridCompositor {
     }
   }
 
+  private getLayerPipeline(mode: BlendMode, isExternal: boolean): GPURenderPipeline {
+    const safeMode: BlendMode = mode || 'normal';
+    const map = isExternal ? this.blendExtPipelines : this.blend2DPipelines;
+    const existing = map.get(safeMode);
+    if (existing) return existing;
+
+    const device = this.device!;
+    const mod = isExternal ? this.layerExtModule! : this.layer2DModule!;
+    const alphaBlend = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' };
+    const colorBlendMap: Record<BlendMode, { srcFactor: string; dstFactor: string; operation: string }> = {
+      normal: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      screen: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src', operation: 'add' },
+      multiply: { srcFactor: 'dst', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      add: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' },
+      overlay: { srcFactor: 'dst', dstFactor: 'src-alpha', operation: 'add' },
+    };
+    const pipe = device.createRenderPipeline({
+      label: `Layer_${isExternal ? 'Ext' : '2D'}_${safeMode}`,
+      layout: 'auto',
+      vertex: { module: mod, entryPoint: 'vs_main' },
+      fragment: {
+        module: mod,
+        entryPoint: 'fs_main',
+        targets: [{ format: 'rgba8unorm', blend: { color: colorBlendMap[safeMode], alpha: alphaBlend } }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+    map.set(safeMode, pipe);
+    return pipe;
+  }
+
   private ensureSceneTexture(width: number, height: number) {
     if (!this.device) return;
     if (this.sceneTexture && this.sceneWidth === width && this.sceneHeight === height) return;
@@ -979,6 +1025,7 @@ export class HybridCompositor {
     });
     this.sceneWidth = width;
     this.sceneHeight = height;
+    this.postBindGroup = null;
   }
 
   private getOrUploadImageTexture(mediaId: string, img: HTMLImageElement): CachedGpuTexture | null {
@@ -1200,6 +1247,7 @@ export class HybridCompositor {
           usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
         });
         this.lut3dTexSize = n;
+        this.postBindGroup = null;
       }
       device.queue.writeTexture(
         { texture: this.lut3dTexture },
@@ -1352,40 +1400,42 @@ export class HybridCompositor {
           : 3;
 
       const uBuf = this.layerUniformPool[uniformCursor++];
-      const data = new Float32Array([
-        tr.x * 2 + transOffsetX, -(tr.y * 2), fitScaleX * userScale, fitScaleY * userScale,
-        -(tr.rotation * Math.PI) / 180, clamp((tr.opacity ?? 100) / 100, 0, 1) * transAlpha, tr.flipH ? -1 : 1, tr.flipV ? -1 : 1,
-        wipeFraction, dipDarkness, transBlur, canvasAspect,
-        clamp(crop.left / 100, 0, 0.45), clamp(crop.top / 100, 0, 0.45), clamp(crop.right / 100, 0, 0.45), clamp(crop.bottom / 100, 0, 0.45),
-        kr, kg, kb, ck?.enabled ? 1 : 0,
-        clamp((ck?.similarity ?? 34) / 100, 0.02, 0.85), clamp((ck?.smoothness ?? 14) / 100, 0.01, 0.5), clamp((ck?.spill ?? 45) / 100, 0, 1), clamp(crop.radius / 100, 0, 0.5),
-        mk?.cx ?? 0.5, mk?.cy ?? 0.5, clamp(mk?.rx ?? 0.35, 0.04, 0.98), clamp(mk?.ry ?? 0.35, 0.04, 0.98),
-        maskModeNum, ((mk?.rotation ?? 0) * Math.PI) / 180, clamp((mk?.feather ?? 15) / 100, 0, 1), mk?.invert ? 1 : 0,
-      ]);
-      device.queue.writeBuffer(uBuf, 0, data);
+      const ls = this.layerScratch;
+      ls[0] = tr.x * 2 + transOffsetX; ls[1] = -(tr.y * 2); ls[2] = fitScaleX * userScale; ls[3] = fitScaleY * userScale;
+      ls[4] = -(tr.rotation * Math.PI) / 180; ls[5] = clamp((tr.opacity ?? 100) / 100, 0, 1) * transAlpha; ls[6] = tr.flipH ? -1 : 1; ls[7] = tr.flipV ? -1 : 1;
+      ls[8] = wipeFraction; ls[9] = dipDarkness; ls[10] = transBlur; ls[11] = canvasAspect;
+      ls[12] = clamp(crop.left / 100, 0, 0.45); ls[13] = clamp(crop.top / 100, 0, 0.45); ls[14] = clamp(crop.right / 100, 0, 0.45); ls[15] = clamp(crop.bottom / 100, 0, 0.45);
+      ls[16] = kr; ls[17] = kg; ls[18] = kb; ls[19] = ck?.enabled ? 1 : 0;
+      ls[20] = clamp((ck?.similarity ?? 34) / 100, 0.02, 0.85); ls[21] = clamp((ck?.smoothness ?? 14) / 100, 0.01, 0.5); ls[22] = clamp((ck?.spill ?? 45) / 100, 0, 1); ls[23] = clamp(crop.radius / 100, 0, 0.5);
+      ls[24] = mk?.cx ?? 0.5; ls[25] = mk?.cy ?? 0.5; ls[26] = clamp(mk?.rx ?? 0.35, 0.04, 0.98); ls[27] = clamp(mk?.ry ?? 0.35, 0.04, 0.98);
+      ls[28] = maskModeNum; ls[29] = ((mk?.rotation ?? 0) * Math.PI) / 180; ls[30] = clamp((mk?.feather ?? 15) / 100, 0, 1); ls[31] = mk?.invert ? 1 : 0;
+      device.queue.writeBuffer(uBuf, 0, ls);
 
+      const blendMode = tr.blendMode || 'normal';
       if (isExternalVideo && externalTex) {
+        const pipe = this.getLayerPipeline(blendMode, true);
         const bg = device.createBindGroup({
-          layout: this.layerExtPipeline!.getBindGroupLayout(0),
+          layout: pipe.getBindGroupLayout(0),
           entries: [
             { binding: 0, resource: { buffer: uBuf } },
             { binding: 1, resource: sampler },
             { binding: 2, resource: externalTex },
           ],
         });
-        scenePass.setPipeline(this.layerExtPipeline!);
+        scenePass.setPipeline(pipe);
         scenePass.setBindGroup(0, bg);
         scenePass.draw(6);
       } else if (cachedImg) {
+        const pipe = this.getLayerPipeline(blendMode, false);
         const bg = device.createBindGroup({
-          layout: this.layer2DPipeline!.getBindGroupLayout(0),
+          layout: pipe.getBindGroupLayout(0),
           entries: [
             { binding: 0, resource: { buffer: uBuf } },
             { binding: 1, resource: sampler },
             { binding: 2, resource: cachedImg.texture.createView() },
           ],
         });
-        scenePass.setPipeline(this.layer2DPipeline!);
+        scenePass.setPipeline(pipe);
         scenePass.setBindGroup(0, bg);
         scenePass.draw(6);
       }
@@ -1393,24 +1443,22 @@ export class HybridCompositor {
 
     scenePass.end();
 
-    // PASS 2 & 3: Pro Color Grade Shader + 256-entry Curve LUT + Crisp Text Overlays
+    // PASS 2 & 3: Pro Color Grade Shader + 256-entry Curve LUT + 3D LUT + 8-Band HSL (Zero Per-Frame Heap Alloc!)
     const hslMode = grade.hslSoloBand >= 0 ? grade.hslSoloBand + 2 : grade.hslActive ? 1 : 0;
-    const gradeData = new Float32Array(76);
-    gradeData.set([
-      grade.brightness, grade.contrast, grade.saturation, grade.vibrance,
-      grade.exposure, grade.temperature, grade.tint, grade.highlights,
-      grade.shadows, grade.sharpen, grade.chromatic, grade.blur,
-      grade.vignette, grade.grain, grade.vhs, grade.glow,
-      grade.lift[0], grade.lift[1], grade.lift[2], currentTime,
-      grade.gamma[0], grade.gamma[1], grade.gamma[2], options?.safeGuides ? 1 : 0,
-      grade.gain[0], grade.gain[1], grade.gain[2], 1 / Math.max(1, width),
-      1 / Math.max(1, height), width, height, options?.splitCompare ? (options.splitPosition ?? 0.5) : 0.0,
-      grade.curveStrength, grade.lut3dStrength, grade.lut3dSize, hslMode,
-      grade.pixelate, grade.posterize, grade.glitch, grade.fisheye,
-      grade.halftone, grade.specialMode, grade.specialStrength, grade.letterbox,
-    ], 0);
-    gradeData.set(grade.hslBands, 44);
-    device.queue.writeBuffer(this.gradeUniformBuf!, 0, gradeData);
+    const gs = this.gradeScratch;
+    gs[0] = grade.brightness; gs[1] = grade.contrast; gs[2] = grade.saturation; gs[3] = grade.vibrance;
+    gs[4] = grade.exposure; gs[5] = grade.temperature; gs[6] = grade.tint; gs[7] = grade.highlights;
+    gs[8] = grade.shadows; gs[9] = grade.sharpen; gs[10] = grade.chromatic; gs[11] = grade.blur;
+    gs[12] = grade.vignette; gs[13] = grade.grain; gs[14] = grade.vhs; gs[15] = grade.glow;
+    gs[16] = grade.lift[0]; gs[17] = grade.lift[1]; gs[18] = grade.lift[2]; gs[19] = currentTime;
+    gs[20] = grade.gamma[0]; gs[21] = grade.gamma[1]; gs[22] = grade.gamma[2]; gs[23] = options?.safeGuides ? 1 : 0;
+    gs[24] = grade.gain[0]; gs[25] = grade.gain[1]; gs[26] = grade.gain[2]; gs[27] = 1 / Math.max(1, width);
+    gs[28] = 1 / Math.max(1, height); gs[29] = width; gs[30] = height; gs[31] = options?.splitCompare ? (options.splitPosition ?? 0.5) : 0.0;
+    gs[32] = grade.curveStrength; gs[33] = grade.lut3dStrength; gs[34] = grade.lut3dSize; gs[35] = hslMode;
+    gs[36] = grade.pixelate; gs[37] = grade.posterize; gs[38] = grade.glitch; gs[39] = grade.fisheye;
+    gs[40] = grade.halftone; gs[41] = grade.specialMode; gs[42] = grade.specialStrength; gs[43] = grade.letterbox;
+    gs.set(grade.hslBands, 44);
+    device.queue.writeBuffer(this.gradeUniformBuf!, 0, gs);
 
     const swapView = gpuCtx.getCurrentTexture().createView();
     const finalPass = encoder.beginRenderPass({
@@ -1424,18 +1472,20 @@ export class HybridCompositor {
       ],
     });
 
-    const postBg = device.createBindGroup({
-      layout: this.postGradePipeline!.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.gradeUniformBuf! } },
-        { binding: 1, resource: sampler },
-        { binding: 2, resource: this.sceneTexture.createView() },
-        { binding: 3, resource: this.curveLutTexture.createView() },
-        { binding: 4, resource: this.lut3dTexture!.createView() },
-      ],
-    });
+    if (!this.postBindGroup) {
+      this.postBindGroup = device.createBindGroup({
+        layout: this.postGradePipeline!.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.gradeUniformBuf! } },
+          { binding: 1, resource: sampler },
+          { binding: 2, resource: this.sceneTexture.createView() },
+          { binding: 3, resource: this.curveLutTexture.createView() },
+          { binding: 4, resource: this.lut3dTexture!.createView() },
+        ],
+      });
+    }
     finalPass.setPipeline(this.postGradePipeline!);
-    finalPass.setBindGroup(0, postBg);
+    finalPass.setBindGroup(0, this.postBindGroup);
     finalPass.draw(6);
 
     for (const clip of activeTexts) {
@@ -1449,17 +1499,13 @@ export class HybridCompositor {
       const scaleY = (uploaded.unscaledH * scaleFactor) / height;
 
       const uBuf = this.layerUniformPool[uniformCursor++];
-      const data = new Float32Array([
-        tr.x * 2, -(tr.y * 2), scaleX, scaleY,
-        -(tr.rotation * Math.PI) / 180, clamp((tr.opacity ?? 100) / 100, 0, 1), 1, 1,
-        1.05, 0, 0, canvasAspect,
-        0, 0, 0, 0,
-        0, 0, 0, 0,
-        0, 0, 0, 0,
-        0.5, 0.5, 0.35, 0.35,
-        0, 0, 0, 0,
-      ]);
-      device.queue.writeBuffer(uBuf, 0, data);
+      const ts = this.layerScratch;
+      ts.fill(0);
+      ts[0] = tr.x * 2; ts[1] = -(tr.y * 2); ts[2] = scaleX; ts[3] = scaleY;
+      ts[4] = -(tr.rotation * Math.PI) / 180; ts[5] = clamp((tr.opacity ?? 100) / 100, 0, 1); ts[6] = 1; ts[7] = 1;
+      ts[8] = 1.05; ts[11] = canvasAspect;
+      ts[24] = 0.5; ts[25] = 0.5; ts[26] = 0.35; ts[27] = 0.35;
+      device.queue.writeBuffer(uBuf, 0, ts);
 
       const bg = device.createBindGroup({
         layout: this.textOverlayPipeline!.getBindGroupLayout(0),

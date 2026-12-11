@@ -1,4 +1,12 @@
-import { MediaItem, Sequence, TextStyle, TimelineClip } from '../types/editor';
+import { BlendMode, MediaItem, Sequence, TextStyle, TimelineClip } from '../types/editor';
+
+function parseHexColorRgb(hex: string): [number, number, number] {
+  const clean = (hex || '#00d26a').replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0');
+  const n = parseInt(full.slice(0, 6), 16);
+  if (Number.isNaN(n)) return [0, 0.82, 0.42];
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
 import { DEFAULT_TEXT_STYLE } from '../data/initialProject';
 import { mediaCache } from '../utils/mediaLoader';
 import { clamp } from '../utils/timecode';
@@ -57,6 +65,9 @@ precision highp float;
 uniform sampler2D u_tex;
 uniform vec4 u_transform1; // rotRad, opacity, flipH, flipV
 uniform vec4 u_transition; // wipeFrac, dipDark, blurAmt, aspect
+uniform vec4 u_crop; // cropLeft, cropTop, cropRight, cropBottom
+uniform vec4 u_chroma0; // keyR, keyG, keyB, keyEnabled
+uniform vec4 u_chroma1; // similarity, smoothness, spill, cornerRadius
 uniform vec4 u_mask0; // cx, cy, rx, ry
 uniform vec4 u_mask1; // mode, rotRad, feather, invert
 
@@ -65,7 +76,11 @@ in vec2 v_screenUv;
 out vec4 fragColor;
 
 void main() {
-  if (v_screenUv.x > u_transition.x) discard;
+  float cL = u_crop.x;
+  float cT = u_crop.y;
+  float cR = 1.0 - u_crop.z;
+  float cB = 1.0 - u_crop.w;
+  if (v_uv.x < cL || v_uv.x > cR || v_uv.y < cT || v_uv.y > cB || v_screenUv.x > u_transition.x) discard;
 
   float blurAmt = u_transition.z;
   vec4 col = texture(u_tex, v_uv);
@@ -87,6 +102,37 @@ void main() {
   float dip = clamp(u_transition.y, 0.0, 1.0);
   vec3 rgb = col.rgb * (1.0 - dip);
   float alpha = col.a * u_transform1.y;
+
+  // Smooth rounded corner mask inside cropped rectangle
+  float rad = u_chroma1.w;
+  if (rad > 0.002) {
+    float boxW = max(0.01, cR - cL);
+    float boxH = max(0.01, cB - cT);
+    vec2 localUv = vec2((v_uv.x - cL) / boxW, (v_uv.y - cT) / boxH) - vec2(0.5);
+    vec2 halfExt = vec2(0.5 - rad, 0.5 - rad);
+    float d = length(max(abs(localUv) - halfExt, vec2(0.0))) - rad;
+    alpha *= 1.0 - smoothstep(-0.006, 0.006, d);
+  }
+
+  // Real-time GPU Chroma Key + Despill (1:1 WebGPU Parity)
+  if (u_chroma0.w > 0.5) {
+    vec3 kRgb = u_chroma0.xyz;
+    float yP = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+    float cbP = (rgb.b - yP) * 0.564;
+    float crP = (rgb.r - yP) * 0.713;
+    float yK = 0.299 * kRgb.r + 0.587 * kRgb.g + 0.114 * kRgb.b;
+    float cbK = (kRgb.b - yK) * 0.564;
+    float crK = (kRgb.r - yK) * 0.713;
+    float dist = distance(vec2(cbP, crP), vec2(cbK, crK));
+    float sim = u_chroma1.x;
+    float sm = max(0.01, u_chroma1.y);
+    alpha *= smoothstep(sim, sim + sm, dist);
+    if (u_chroma1.z > 0.01) {
+      float spillFactor = (1.0 - smoothstep(sim, sim + sm * 2.2, dist)) * u_chroma1.z;
+      float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+      rgb = mix(rgb, vec3(luma), clamp(spillFactor, 0.0, 0.85));
+    }
+  }
 
   int maskMode = int(floor(u_mask1.x + 0.5));
   if (maskMode > 0) {
@@ -624,11 +670,74 @@ export class WebGL2Compositor {
   private textCanvas: HTMLCanvasElement | null = null;
   public rendererName: string;
 
+  // Cached Uniform Locations (zero driver string-lookup overhead per frame!)
+  private layerLocs: {
+    t0: WebGLUniformLocation | null;
+    t1: WebGLUniformLocation | null;
+    tr: WebGLUniformLocation | null;
+    tex: WebGLUniformLocation | null;
+    crop: WebGLUniformLocation | null;
+    chroma0: WebGLUniformLocation | null;
+    chroma1: WebGLUniformLocation | null;
+    m0: WebGLUniformLocation | null;
+    m1: WebGLUniformLocation | null;
+  };
+  private postLocs: {
+    scene: WebGLUniformLocation | null;
+    curveLut: WebGLUniformLocation | null;
+    lut3d: WebGLUniformLocation | null;
+    lut3dInfo: WebGLUniformLocation | null;
+    curveStrength: WebGLUniformLocation | null;
+    p0: WebGLUniformLocation | null;
+    p1: WebGLUniformLocation | null;
+    p2: WebGLUniformLocation | null;
+    p3: WebGLUniformLocation | null;
+    liftTime: WebGLUniformLocation | null;
+    gammaGuide: WebGLUniformLocation | null;
+    gainInvW: WebGLUniformLocation | null;
+    texelInfo: WebGLUniformLocation | null;
+    fx0: WebGLUniformLocation | null;
+    fx1: WebGLUniformLocation | null;
+    hslMode: WebGLUniformLocation | null;
+    hslBands: WebGLUniformLocation | null;
+  };
+
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl;
     this.layerProg = this.createProgram(LAYER_VS, LAYER_FS);
     this.postProg = this.createProgram(POST_VS, POST_FS);
     this.vao = gl.createVertexArray();
+
+    this.layerLocs = {
+      t0: gl.getUniformLocation(this.layerProg, 'u_transform0'),
+      t1: gl.getUniformLocation(this.layerProg, 'u_transform1'),
+      tr: gl.getUniformLocation(this.layerProg, 'u_transition'),
+      tex: gl.getUniformLocation(this.layerProg, 'u_tex'),
+      crop: gl.getUniformLocation(this.layerProg, 'u_crop'),
+      chroma0: gl.getUniformLocation(this.layerProg, 'u_chroma0'),
+      chroma1: gl.getUniformLocation(this.layerProg, 'u_chroma1'),
+      m0: gl.getUniformLocation(this.layerProg, 'u_mask0'),
+      m1: gl.getUniformLocation(this.layerProg, 'u_mask1'),
+    };
+    this.postLocs = {
+      scene: gl.getUniformLocation(this.postProg, 'u_scene'),
+      curveLut: gl.getUniformLocation(this.postProg, 'u_curveLut'),
+      lut3d: gl.getUniformLocation(this.postProg, 'u_lut3d'),
+      lut3dInfo: gl.getUniformLocation(this.postProg, 'u_lut3dInfo'),
+      curveStrength: gl.getUniformLocation(this.postProg, 'u_curveStrength'),
+      p0: gl.getUniformLocation(this.postProg, 'u_p0'),
+      p1: gl.getUniformLocation(this.postProg, 'u_p1'),
+      p2: gl.getUniformLocation(this.postProg, 'u_p2'),
+      p3: gl.getUniformLocation(this.postProg, 'u_p3'),
+      liftTime: gl.getUniformLocation(this.postProg, 'u_liftTime'),
+      gammaGuide: gl.getUniformLocation(this.postProg, 'u_gammaGuide'),
+      gainInvW: gl.getUniformLocation(this.postProg, 'u_gainInvW'),
+      texelInfo: gl.getUniformLocation(this.postProg, 'u_texelInfo'),
+      fx0: gl.getUniformLocation(this.postProg, 'u_fx0'),
+      fx1: gl.getUniformLocation(this.postProg, 'u_fx1'),
+      hslMode: gl.getUniformLocation(this.postProg, 'u_hslMode'),
+      hslBands: gl.getUniformLocation(this.postProg, 'u_hslBands'),
+    };
 
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
     const rawRenderer = dbg
@@ -887,12 +996,7 @@ export class WebGL2Compositor {
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.layerProg);
 
-    const uT0 = gl.getUniformLocation(this.layerProg, 'u_transform0');
-    const uT1 = gl.getUniformLocation(this.layerProg, 'u_transform1');
-    const uTr = gl.getUniformLocation(this.layerProg, 'u_transition');
-    const uTex = gl.getUniformLocation(this.layerProg, 'u_tex');
-    const uM0 = gl.getUniformLocation(this.layerProg, 'u_mask0');
-    const uM1 = gl.getUniformLocation(this.layerProg, 'u_mask1');
+    const { t0: uT0, t1: uT1, tr: uTr, tex: uTex, crop: uCrop, chroma0: uCk0, chroma1: uCk1, m0: uM0, m1: uM1 } = this.layerLocs;
 
     for (const clip of activeVisuals) {
       const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
@@ -972,6 +1076,23 @@ export class WebGL2Compositor {
         : canvasAspect / srcAspect;
       const userScale = (tr.scale / 100) * transScaleMul;
 
+      const bm: BlendMode = tr.blendMode || 'normal';
+      if (bm === 'screen') {
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_COLOR, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      } else if (bm === 'multiply') {
+        gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      } else if (bm === 'add') {
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      } else if (bm === 'overlay') {
+        gl.blendFuncSeparate(gl.DST_COLOR, gl.SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      } else {
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      }
+
+      const crop = tr.crop || { top: 0, right: 0, bottom: 0, left: 0, radius: 0 };
+      const ck = clip.chromaKey;
+      const [kr, kg, kb] = parseHexColorRgb(ck?.color || '#00d26a');
+
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, uploaded.tex);
       gl.uniform1i(uTex, 0);
@@ -984,6 +1105,9 @@ export class WebGL2Compositor {
         tr.flipV ? -1 : 1
       );
       gl.uniform4f(uTr, wipeFraction, dipDarkness, transBlur, canvasAspect);
+      gl.uniform4f(uCrop, clamp(crop.left / 100, 0, 0.45), clamp(crop.top / 100, 0, 0.45), clamp(crop.right / 100, 0, 0.45), clamp(crop.bottom / 100, 0, 0.45));
+      gl.uniform4f(uCk0, kr, kg, kb, ck?.enabled ? 1 : 0);
+      gl.uniform4f(uCk1, clamp((ck?.similarity ?? 34) / 100, 0.02, 0.85), clamp((ck?.smoothness ?? 14) / 100, 0.01, 0.5), clamp((ck?.spill ?? 45) / 100, 0, 1), clamp(crop.radius / 100, 0, 0.5));
       const mk = clip.mask;
       const maskModeNum =
         !mk || mk.mode === 'none'
@@ -1028,33 +1152,34 @@ export class WebGL2Compositor {
       this.lastLut3dHash = grade.lut3dHash;
     }
 
+    const pl = this.postLocs;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.BLEND);
     gl.useProgram(this.postProg);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.sceneTex);
-    gl.uniform1i(gl.getUniformLocation(this.postProg, 'u_scene'), 0);
+    gl.uniform1i(pl.scene, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.curveLutTex);
-    gl.uniform1i(gl.getUniformLocation(this.postProg, 'u_curveLut'), 1);
+    gl.uniform1i(pl.curveLut, 1);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, this.lut3dTex);
-    gl.uniform1i(gl.getUniformLocation(this.postProg, 'u_lut3d'), 2);
-    gl.uniform2f(gl.getUniformLocation(this.postProg, 'u_lut3dInfo'), grade.lut3dStrength, grade.lut3dSize);
-    gl.uniform1f(gl.getUniformLocation(this.postProg, 'u_curveStrength'), grade.curveStrength);
-    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_p0'), grade.brightness, grade.contrast, grade.saturation, grade.vibrance);
-    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_p1'), grade.exposure, grade.temperature, grade.tint, grade.highlights);
-    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_p2'), grade.shadows, grade.sharpen, grade.chromatic, grade.blur);
-    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_p3'), grade.vignette, grade.grain, grade.vhs, grade.glow);
-    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_liftTime'), grade.lift[0], grade.lift[1], grade.lift[2], currentTime);
-    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_gammaGuide'), grade.gamma[0], grade.gamma[1], grade.gamma[2], options?.safeGuides ? 1 : 0);
-    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_gainInvW'), grade.gain[0], grade.gain[1], grade.gain[2], 1 / Math.max(1, width));
-    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_texelInfo'), 1 / Math.max(1, height), width, height, options?.splitCompare ? (options.splitPosition ?? 0.5) : 0.0);
-    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_fx0'), grade.pixelate, grade.posterize, grade.glitch, grade.fisheye);
-    gl.uniform4f(gl.getUniformLocation(this.postProg, 'u_fx1'), grade.halftone, grade.specialMode, grade.specialStrength, grade.letterbox);
+    gl.uniform1i(pl.lut3d, 2);
+    gl.uniform2f(pl.lut3dInfo, grade.lut3dStrength, grade.lut3dSize);
+    gl.uniform1f(pl.curveStrength, grade.curveStrength);
+    gl.uniform4f(pl.p0, grade.brightness, grade.contrast, grade.saturation, grade.vibrance);
+    gl.uniform4f(pl.p1, grade.exposure, grade.temperature, grade.tint, grade.highlights);
+    gl.uniform4f(pl.p2, grade.shadows, grade.sharpen, grade.chromatic, grade.blur);
+    gl.uniform4f(pl.p3, grade.vignette, grade.grain, grade.vhs, grade.glow);
+    gl.uniform4f(pl.liftTime, grade.lift[0], grade.lift[1], grade.lift[2], currentTime);
+    gl.uniform4f(pl.gammaGuide, grade.gamma[0], grade.gamma[1], grade.gamma[2], options?.safeGuides ? 1 : 0);
+    gl.uniform4f(pl.gainInvW, grade.gain[0], grade.gain[1], grade.gain[2], 1 / Math.max(1, width));
+    gl.uniform4f(pl.texelInfo, 1 / Math.max(1, height), width, height, options?.splitCompare ? (options.splitPosition ?? 0.5) : 0.0);
+    gl.uniform4f(pl.fx0, grade.pixelate, grade.posterize, grade.glitch, grade.fisheye);
+    gl.uniform4f(pl.fx1, grade.halftone, grade.specialMode, grade.specialStrength, grade.letterbox);
     const hslMode = grade.hslSoloBand >= 0 ? grade.hslSoloBand + 2 : grade.hslActive ? 1 : 0;
-    gl.uniform1f(gl.getUniformLocation(this.postProg, 'u_hslMode'), hslMode);
-    gl.uniform4fv(gl.getUniformLocation(this.postProg, 'u_hslBands'), grade.hslBands);
+    gl.uniform1f(pl.hslMode, hslMode);
+    gl.uniform4fv(pl.hslBands, grade.hslBands);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
     // PASS 3: Crisp GPU-Cached Text Overlays on Top
@@ -1083,6 +1208,9 @@ export class WebGL2Compositor {
           1
         );
         gl.uniform4f(uTr, 1.05, 0, 0, canvasAspect);
+        gl.uniform4f(uCrop, 0, 0, 0, 0);
+        gl.uniform4f(uCk0, 0, 0, 0, 0);
+        gl.uniform4f(uCk1, 0, 0, 0, 0);
         gl.uniform4f(uM0, 0.5, 0.5, 0.35, 0.35);
         gl.uniform4f(uM1, 0, 0, 0, 0);
         gl.drawArrays(gl.TRIANGLES, 0, 6);

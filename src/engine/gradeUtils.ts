@@ -72,6 +72,9 @@ export interface AggregatedGrade {
 }
 
 const IDENTITY_LUT = buildCombinedCurveLutRGBA();
+const EMPTY_HSL_BANDS = new Float32Array(32);
+const curveLutCache = new WeakMap<ToneCurves, { lut: Uint8Array; hash: string }>();
+let curveHashSeq = 0;
 
 export function aggregateEffectsAtTime(
   clips: TimelineClip[],
@@ -112,10 +115,12 @@ export function aggregateEffectsAtTime(
     lut3dSize: IDENTITY_3D_LUT.size,
     lut3dStrength: 0,
     lut3dHash: IDENTITY_3D_LUT.hash,
-    hslBands: new Float32Array(32),
+    hslBands: EMPTY_HSL_BANDS,
     hslActive: false,
     hslSoloBand: -1,
   };
+
+  let hslAllocated = false;
 
   let activeCurves: ToneCurves | undefined;
   let activeCurveIntensity = 0;
@@ -189,6 +194,10 @@ export function aggregateEffectsAtTime(
       }
     }
     if (fx.hsl && !isIdentityHslMixer(fx.hsl)) {
+      if (!hslAllocated) {
+        out.hslBands = new Float32Array(32);
+        hslAllocated = true;
+      }
       for (const band of HSL_BANDS) {
         const adj = fx.hsl[band.id];
         if (!adj) continue;
@@ -208,9 +217,17 @@ export function aggregateEffectsAtTime(
   out.fisheye = clamp(out.fisheye, -1, 1);
 
   if (activeCurves && activeCurveIntensity > 0.005) {
-    out.curveLut = buildCombinedCurveLutRGBA(activeCurves);
+    let cached = curveLutCache.get(activeCurves);
+    if (!cached) {
+      cached = {
+        lut: buildCombinedCurveLutRGBA(activeCurves),
+        hash: `c_${++curveHashSeq}`,
+      };
+      curveLutCache.set(activeCurves, cached);
+    }
+    out.curveLut = cached.lut;
     out.curveStrength = activeCurveIntensity;
-    out.curveHash = JSON.stringify(activeCurves);
+    out.curveHash = cached.hash;
   }
 
   if (activeLut3d && activeLut3dStrength > 0.005) {
