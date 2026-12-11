@@ -1026,6 +1026,7 @@ button:disabled {
   padding: 0 12px;
   border-bottom: 1px solid var(--border-panel);
   position: relative;
+  z-index: 40;
 }
 
 .preview-label {

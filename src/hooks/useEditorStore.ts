@@ -21,6 +21,7 @@ import {
   TEXT_PRESETS,
 } from '../data/initialProject';
 import { upsertOrRemoveKeyframe } from '../engine/keyframes';
+import { clampEvenDimension } from '../data/resolutionPresets';
 import { clamp, uid } from '../utils/timecode';
 
 const MAX_HISTORY = 80;
@@ -926,8 +927,8 @@ export function useEditorStore() {
     (width: number, height: number, fps?: number) => {
       updateActiveSequence((seq) => ({
         ...seq,
-        width: clamp(width, 480, 3840),
-        height: clamp(height, 480, 3840),
+        width: clampEvenDimension(width),
+        height: clampEvenDimension(height),
         fps: fps ?? seq.fps,
       }));
     },

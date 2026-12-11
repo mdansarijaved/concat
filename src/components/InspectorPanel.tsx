@@ -153,6 +153,7 @@ export function InspectorPanel({
   const [chromaOpen, setChromaOpen] = useState(false);
   const [hexDraftColor, setHexDraftColor] = useState('ffffff');
   const [hexDraftBg, setHexDraftBg] = useState('000000');
+  const [customSeqMode, setCustomSeqMode] = useState(false);
 
   useEffect(() => {
     setActiveTab('primary');
@@ -357,30 +358,24 @@ export function InspectorPanel({
                 <StudioSelect
                   ariaLabel="Sequence resolution"
                   value={
-                    findResolutionPreset(sequence.width, sequence.height)
+                    !customSeqMode && findResolutionPreset(sequence.width, sequence.height)
                       ? `${sequence.width}x${sequence.height}`
                       : 'custom'
                   }
                   options={buildSequenceResolutionOptions(sequence.width, sequence.height)}
                   onChange={(val) => {
                     if (val === 'custom') {
-                      // Nudge by 2px if already on an exact preset so custom W × H inputs open immediately
-                      const isPreset = Boolean(findResolutionPreset(sequence.width, sequence.height));
-                      if (isPreset) {
-                        onSetSequenceFormat(
-                          clampEvenDimension(sequence.width + 2),
-                          clampEvenDimension(sequence.height)
-                        );
-                      }
+                      setCustomSeqMode(true);
                       return;
                     }
+                    setCustomSeqMode(false);
                     const [w, h] = val.split('x').map(Number);
                     onSetSequenceFormat(w, h);
                   }}
                 />
               </div>
             </div>
-            {!findResolutionPreset(sequence.width, sequence.height) && (
+            {(customSeqMode || !findResolutionPreset(sequence.width, sequence.height)) && (
               <div className="prop-row">
                 <span className="prop-label">Custom Size</span>
                 <div className="prop-control" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
