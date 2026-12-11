@@ -163,23 +163,33 @@ function waitVideoReadyState(video: HTMLVideoElement, timeoutMs = 4000): Promise
   });
 }
 
-function waitVideoSeeked(video: HTMLVideoElement, timeoutMs = 2500): Promise<void> {
+function waitVideoSeeked(video: HTMLVideoElement, timeoutMs = 4000): Promise<void> {
   if (!video.seeking && video.readyState >= 2) return Promise.resolve();
   return new Promise<void>((resolve) => {
     let timer = 0;
-    const finish = () => {
+    const cleanup = () => {
       window.clearTimeout(timer);
-      video.removeEventListener('seeked', finish);
-      video.removeEventListener('canplay', finish);
-      video.removeEventListener('error', finish);
+      video.removeEventListener('seeked', check);
+      video.removeEventListener('canplay', check);
+      video.removeEventListener('error', onErr);
+    };
+    const check = () => {
+      if (!video.seeking && video.readyState >= 2) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onErr = () => {
+      cleanup();
       resolve();
     };
-    video.addEventListener('seeked', finish, { once: true });
-    if (video.readyState < 2) {
-      video.addEventListener('canplay', finish, { once: true });
-    }
-    video.addEventListener('error', finish, { once: true });
-    timer = window.setTimeout(finish, timeoutMs);
+    video.addEventListener('seeked', check);
+    video.addEventListener('canplay', check);
+    video.addEventListener('error', onErr, { once: true });
+    timer = window.setTimeout(() => {
+      cleanup();
+      resolve();
+    }, timeoutMs);
   });
 }
 
@@ -248,7 +258,7 @@ async function syncAndWaitActiveVideos(
 
         const safeTarget = getSafeVideoTarget(v, sourceTime);
         if (v.seeking) {
-          await waitVideoSeeked(v, 2500);
+          await waitVideoSeeked(v, 4000);
         }
 
         if (Math.abs(v.currentTime - safeTarget) > 0.004) {
@@ -257,7 +267,7 @@ async function syncAndWaitActiveVideos(
           } catch {
             return;
           }
-          await waitVideoSeeked(v, 2500);
+          await waitVideoSeeked(v, 4000);
         }
       })()
     );
@@ -410,7 +420,11 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
         await syncAndWaitActiveVideos(sequence, seqTime, mediaMap);
         if (shouldAbort()) break;
 
-        compositor.render(w, h, sequence, seqTime, mediaMap, { isPlaying: false, exactSeek: true, skipVideoSync: true });
+        compositor.render(w, h, sequence, seqTime, mediaMap, {
+          isPlaying: false,
+          exactSeek: true,
+          skipVideoSync: true,
+        });
 
         const timestampUs = Math.round((i / fps) * 1_000_000);
         const frame = new VideoFrame(canvas, {

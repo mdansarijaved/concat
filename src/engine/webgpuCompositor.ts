@@ -1198,7 +1198,14 @@ export class HybridCompositor {
     sequence: Sequence,
     currentTime: number,
     mediaMap: Map<string, MediaItem>,
-    options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean; splitPosition?: number; exactSeek?: boolean; skipVideoSync?: boolean }
+    options?: {
+      isPlaying?: boolean;
+      safeGuides?: boolean;
+      splitCompare?: boolean;
+      splitPosition?: number;
+      exactSeek?: boolean;
+      skipVideoSync?: boolean;
+    }
   ): number {
     if (!this.initialized || this.disposed) return 0;
     const t0 = performance.now();
@@ -1263,7 +1270,14 @@ export class HybridCompositor {
     currentTime: number,
     mediaMap: Map<string, MediaItem>,
     grade: ReturnType<typeof aggregateEffectsAtTime>,
-    options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean; splitPosition?: number; exactSeek?: boolean; skipVideoSync?: boolean }
+    options?: {
+      isPlaying?: boolean;
+      safeGuides?: boolean;
+      splitCompare?: boolean;
+      splitPosition?: number;
+      exactSeek?: boolean;
+      skipVideoSync?: boolean;
+    }
   ) {
     const device = this.device!;
     const gpuCtx = this.gpuCtx!;
