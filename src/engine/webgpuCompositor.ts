@@ -730,7 +730,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     let onCrossH = abs(py - h * 0.5) < 1.0 && abs(px - w * 0.5) < 16.0;
     let onCross = onCrossV || onCrossH;
     if (onOuter) {
-      rgb = mix(rgb, vec3<f32>(0.22, 0.74, 0.97), 0.55);
+      rgb = mix(rgb, vec3<f32>(0.95, 0.39, 0.33), 0.6);
     } else if (onInner || onCross) {
       rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), 0.35);
     }
@@ -1051,16 +1051,24 @@ export class HybridCompositor {
 
   private getOrUploadTextTexture(
     clip: TimelineClip,
-    canvasWidth: number,
+    _canvasWidth: number,
     canvasHeight: number
   ): { cached: CachedGpuTexture; unscaledW: number; unscaledH: number } | null {
     if (!this.device) return null;
+
+    const style: TextStyle = { ...DEFAULT_TEXT_STYLE, ...clip.textStyle };
+    const text = (clip.text ?? clip.name ?? '').trim() || 'Text';
+    const hash = `${text}|${style.fontFamily}|${style.fontWeight}|${style.fontSize}|${style.italic}|${style.color}|${style.opacity}|${style.dropShadow}|${style.background}|${style.backgroundColor}|${style.backgroundOpacity}|${style.align}|${style.lineHeight}|${canvasHeight}`;
+
+    const existing = this.textTexCache.get(clip.id);
+    if (existing && existing.hash === hash) {
+      return { cached: existing, unscaledW: existing.width, unscaledH: existing.height };
+    }
+
     if (!this.textRasterCanvas) this.textRasterCanvas = document.createElement('canvas');
     const ctx = this.textRasterCanvas.getContext('2d');
     if (!ctx) return null;
 
-    const style: TextStyle = { ...DEFAULT_TEXT_STYLE, ...clip.textStyle };
-    const text = (clip.text ?? clip.name ?? '').trim() || 'Text';
     const baseFontSizePx = (style.fontSize / 100) * canvasHeight;
     const resolvedFont = resolveCanvasFontFamily(style.fontFamily);
     const fontStyle = style.italic ? 'italic' : 'normal';
@@ -1077,15 +1085,6 @@ export class HybridCompositor {
     const margin = Math.ceil(baseFontSizePx * 0.35);
     const texW = Math.min(3840, unscaledW + margin * 2);
     const texH = Math.min(2160, unscaledH + margin * 2);
-
-    const hash = [
-      text, style.fontFamily, style.fontWeight, style.fontSize, style.italic,
-      style.color, style.opacity, style.dropShadow, style.background,
-      style.backgroundColor, style.backgroundOpacity, style.align, style.lineHeight, texW, texH,
-    ].join('|');
-
-    const existing = this.textTexCache.get(clip.id);
-    if (existing && existing.hash === hash) return { cached: existing, unscaledW: texW, unscaledH: texH };
 
     this.textRasterCanvas.width = texW;
     this.textRasterCanvas.height = texH;
@@ -1122,6 +1121,13 @@ export class HybridCompositor {
     ctx.restore();
 
     existing?.texture.destroy();
+    if (!existing && this.textTexCache.size >= 32) {
+      const oldestKey = this.textTexCache.keys().next().value;
+      if (oldestKey) {
+        this.textTexCache.get(oldestKey)?.texture.destroy();
+        this.textTexCache.delete(oldestKey);
+      }
+    }
     const texture = this.device.createTexture({
       label: `TextTex_${clip.id}`,
       size: [texW, texH],

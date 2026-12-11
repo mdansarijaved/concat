@@ -618,7 +618,7 @@ void main() {
     bool onCross =
       (abs(gl_FragCoord.x - w * 0.5) < 1.0 && abs(gl_FragCoord.y - h * 0.5) < 16.0) ||
       (abs(gl_FragCoord.y - h * 0.5) < 1.0 && abs(gl_FragCoord.x - w * 0.5) < 16.0);
-    if (onOuter) rgb = mix(rgb, vec3(0.22, 0.74, 0.97), 0.55);
+    if (onOuter) rgb = mix(rgb, vec3(0.95, 0.39, 0.33), 0.6);
     else if (onInner || onCross) rgb = mix(rgb, vec3(1.0), 0.35);
   }
 
@@ -846,16 +846,23 @@ export class WebGL2Compositor {
 
   private getOrUploadTextTexture(
     clip: TimelineClip,
-    canvasWidth: number,
+    _canvasWidth: number,
     canvasHeight: number
   ): { cached: CachedGLTex; unscaledW: number; unscaledH: number } | null {
     const gl = this.gl;
+    const style: TextStyle = { ...DEFAULT_TEXT_STYLE, ...clip.textStyle };
+    const text = (clip.text ?? clip.name ?? '').trim() || 'Text';
+    const hash = `${text}|${style.fontFamily}|${style.fontWeight}|${style.fontSize}|${style.italic}|${style.color}|${style.opacity}|${style.dropShadow}|${style.background}|${style.backgroundColor}|${style.backgroundOpacity}|${style.align}|${style.lineHeight}|${canvasHeight}`;
+
+    const existing = this.textTexCache.get(clip.id);
+    if (existing && existing.hash === hash) {
+      return { cached: existing, unscaledW: existing.width, unscaledH: existing.height };
+    }
+
     if (!this.textCanvas) this.textCanvas = document.createElement('canvas');
     const ctx = this.textCanvas.getContext('2d');
     if (!ctx) return null;
 
-    const style: TextStyle = { ...DEFAULT_TEXT_STYLE, ...clip.textStyle };
-    const text = (clip.text ?? clip.name ?? '').trim() || 'Text';
     const baseFontSizePx = (style.fontSize / 100) * canvasHeight;
     const resolvedFont = resolveCanvasFontFamily(style.fontFamily);
     const fontStyle = style.italic ? 'italic' : 'normal';
@@ -874,29 +881,6 @@ export class WebGL2Compositor {
     const margin = Math.ceil(baseFontSizePx * 0.35);
     const texW = Math.min(3840, unscaledW + margin * 2);
     const texH = Math.min(2160, unscaledH + margin * 2);
-
-    const hash = [
-      text,
-      style.fontFamily,
-      style.fontWeight,
-      style.fontSize,
-      style.italic,
-      style.color,
-      style.opacity,
-      style.dropShadow,
-      style.background,
-      style.backgroundColor,
-      style.backgroundOpacity,
-      style.align,
-      style.lineHeight,
-      texW,
-      texH,
-    ].join('|');
-
-    const existing = this.textTexCache.get(clip.id);
-    if (existing && existing.hash === hash) {
-      return { cached: existing, unscaledW: texW, unscaledH: texH };
-    }
 
     this.textCanvas.width = texW;
     this.textCanvas.height = texH;

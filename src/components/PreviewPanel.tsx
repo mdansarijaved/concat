@@ -102,6 +102,7 @@ export function PreviewPanel({
   const overlayBadgeRef = useRef<HTMLDivElement>(null);
   const videoBoxRef = useRef<HTMLDivElement>(null);
   const videoBadgeRef = useRef<HTMLDivElement>(null);
+  const lastTcStrRef = useRef('');
 
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
   const [quality, setQuality] = useState<QualityMode>('Half');
@@ -298,7 +299,11 @@ export function PreviewPanel({
 
       // Direct DOM updates (zero React re-renders!)
       if (!isEditingTimeRef.current && timeInputRef.current) {
-        timeInputRef.current.value = formatTimecode(t, seq.fps);
+        const nextTc = formatTimecode(t, seq.fps);
+        if (lastTcStrRef.current !== nextTc) {
+          lastTcStrRef.current = nextTc;
+          timeInputRef.current.value = nextTc;
+        }
       }
 
       syncOverlayDom(t);
@@ -374,26 +379,30 @@ export function PreviewPanel({
     };
   }, [getRenderResolution, renderNow]);
 
-  // Re-render frame whenever sequence data, hover LUT preview, selection, quality, or loaded media changes
+  // Re-render GPU frame ONLY when visual pixels or render target actually change
   useEffect(() => {
     renderNow(playbackClock.time, playbackClock.isPlaying);
     const { w, h } = getRenderResolution(quality, displayBox, sequence);
-    setEngineStats((prev) => ({ ...prev, gpuWidth: w, gpuHeight: h }));
+    setEngineStats((prev) =>
+      prev.gpuWidth === w && prev.gpuHeight === h ? prev : { ...prev, gpuWidth: w, gpuHeight: h }
+    );
   }, [
     effectiveSequence,
-    sequence,
     mediaMap,
     displayBox,
     quality,
     safeGuides,
     splitCompare,
     splitPosition,
-    showTransformGizmo,
-    selectedClip,
     mediaRevision,
     renderNow,
     getRenderResolution,
   ]);
+
+  // Selection & Gizmo toggles only update lightweight overlay DOM (zero GPU pass!)
+  useEffect(() => {
+    syncOverlayDom(playbackClock.time);
+  }, [selectedClip, showTransformGizmo, displayBox, syncOverlayDom]);
 
   // Trigger re-render when media assets or web fonts finish loading
   useEffect(() => {
@@ -503,7 +512,7 @@ export function PreviewPanel({
       const snapH = Math.abs(nextY) < 0.018;
       if (snapV) nextX = 0;
       if (snapH) nextY = 0;
-      setSnapGuide({ v: snapV, h: snapH });
+      setSnapGuide((prev) => (prev.v === snapV && prev.h === snapH ? prev : { v: snapV, h: snapH }));
 
       onUpdateClip(
         activeSelectedVideoClip.id,
@@ -661,7 +670,7 @@ export function PreviewPanel({
       const snapH = Math.abs(nextY) < 0.018;
       if (snapV) nextX = 0;
       if (snapH) nextY = 0;
-      setSnapGuide({ v: snapV, h: snapH });
+      setSnapGuide((prev) => (prev.v === snapV && prev.h === snapH ? prev : { v: snapV, h: snapH }));
 
       onUpdateClip(
         activeSelectedTextClip.id,
