@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { EffectPresetId } from '../types/editor';
 import { createEffectFromPreset } from '../data/initialProject';
 import { aggregateEffectsAtTime, applyGradeToPixelBuffer } from '../engine/gradeUtils';
+import { playbackClock } from '../engine/playbackClock';
 
 const THUMB_W = 144;
 const THUMB_H = 90;
@@ -69,9 +70,11 @@ let queueScheduled = false;
 function flushRenderQueue() {
   queueScheduled = false;
   const start = performance.now();
+  // Yield aggressively during active 60fps video playback so 4K playback never drops a frame
+  const maxJobs = playbackClock.isPlaying ? 1 : 4;
+  const budgetMs = playbackClock.isPlaying ? 2.5 : 7;
   let count = 0;
-  // Render up to 4 thumbnails or 6ms budget per frame
-  while (renderQueue.length > 0 && count < 4 && performance.now() - start < 7) {
+  while (renderQueue.length > 0 && count < maxJobs && performance.now() - start < budgetMs) {
     const job = renderQueue.shift();
     if (job) job();
     count++;

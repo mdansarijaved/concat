@@ -455,7 +455,7 @@ export function applyGradeToPixelBuffer(
     }
   }
 
-  // Step 2: Per-pixel Pro Color Grading + Tonal Creative FX
+  // Step 2: Per-pixel Pro Color Grading + Tonal Creative FX (branch-hoisted fast path!)
   const expMul = Math.pow(2, g.exposure * 1.25);
   const brightAdd = g.brightness * 0.45;
   const contrastMul = 1 + g.contrast * 0.95;
@@ -471,46 +471,94 @@ export function applyGradeToPixelBuffer(
   const mode = g.specialMode;
   const ms = g.specialStrength;
 
+  const hasExpOrBright = Math.abs(g.exposure) > 0.002 || Math.abs(brightAdd) > 0.001;
+  const hasGainOrLift =
+    Math.abs(g.gain[0]) > 0.002 || Math.abs(g.gain[1]) > 0.002 || Math.abs(g.gain[2]) > 0.002 ||
+    Math.abs(g.lift[0]) > 0.002 || Math.abs(g.lift[1]) > 0.002 || Math.abs(g.lift[2]) > 0.002;
+  const hasGamma =
+    Math.abs(gammaR - 1) > 0.003 || Math.abs(gammaG - 1) > 0.003 || Math.abs(gammaB - 1) > 0.003;
+  const hasToneShadowHigh = Math.abs(g.shadows) > 0.002 || Math.abs(g.highlights) > 0.002;
+  const hasContrast = Math.abs(g.contrast) > 0.002;
+  const hasTempTint = Math.abs(temp) > 0.001 || Math.abs(tint) > 0.001;
+  const hasSat = Math.abs(g.saturation) > 0.002;
+  const hasVibrance = Math.abs(g.vibrance) > 0.005;
+  const hasLut3d = g.lut3dStrength > 0.005 && g.lut3dSize >= 2;
+  const hasSpecialTonal = (mode === 1 || mode === 2 || mode === 6 || mode === 10 || mode === 11) && ms > 0.01;
+  const hasPosterize = g.posterize > 0.01;
+  const hasGlow = g.glow > 0.01;
+  const hasHalftone = g.halftone > 0.01;
+  const hasScanlines = g.vhs > 0.01 || mode === 2 || mode === 9;
+  const hasVignette = g.vignette > 0.01;
+  const hasLetterbox = g.letterbox > 0.01;
+  const hasSpatialOverlay = hasSpatial && (hasHalftone || hasScanlines || hasVignette || hasLetterbox);
+
+  if (
+    !hasExpOrBright && !hasGainOrLift && !hasGamma && !hasToneShadowHigh &&
+    !hasContrast && !hasTempTint && !hasSat && !hasVibrance && !g.hslActive &&
+    !hasCurve && !hasLut3d && !hasSpecialTonal && !hasPosterize && !hasGlow && !hasSpatialOverlay
+  ) {
+    return;
+  }
+
+  const posterLevels = hasPosterize ? Math.max(2, Math.round(14 - g.posterize * 10.5)) : 1;
+  const scanAmt = hasScanlines ? Math.max(g.vhs * 0.22, mode === 2 ? 0.18 * ms : 0, mode === 9 ? 0.24 * ms : 0) : 0;
+  const letterBarH = hasLetterbox ? 0.125 * g.letterbox : 0;
+  const invW1 = w > 1 ? 1 / (w - 1) : 0;
+  const invH1 = h > 1 ? 1 / (h - 1) : 0;
+
   for (let i = 0; i < data.length; i += 4) {
-    let r = (data[i] / 255) * expMul + brightAdd;
-    let gr = (data[i + 1] / 255) * expMul + brightAdd;
-    let b = (data[i + 2] / 255) * expMul + brightAdd;
+    let r = data[i] / 255;
+    let gr = data[i + 1] / 255;
+    let b = data[i + 2] / 255;
 
-    // 3-way Lift / Gamma / Gain
-    r = r * (1 + g.gain[0]) + g.lift[0] * (1 - clamp(r, 0, 1));
-    gr = gr * (1 + g.gain[1]) + g.lift[1] * (1 - clamp(gr, 0, 1));
-    b = b * (1 + g.gain[2]) + g.lift[2] * (1 - clamp(b, 0, 1));
+    if (hasExpOrBright) {
+      r = r * expMul + brightAdd;
+      gr = gr * expMul + brightAdd;
+      b = b * expMul + brightAdd;
+    }
 
-    r = Math.pow(Math.max(0.0001, r), gammaR);
-    gr = Math.pow(Math.max(0.0001, gr), gammaG);
-    b = Math.pow(Math.max(0.0001, b), gammaB);
+    if (hasGainOrLift) {
+      r = r * (1 + g.gain[0]) + g.lift[0] * (1 - clamp(r, 0, 1));
+      gr = gr * (1 + g.gain[1]) + g.lift[1] * (1 - clamp(gr, 0, 1));
+      b = b * (1 + g.gain[2]) + g.lift[2] * (1 - clamp(b, 0, 1));
+    }
 
-    // Highlights & Shadows
-    const l0 = 0.2126 * r + 0.7152 * gr + 0.0722 * b;
-    const sMask = 1 - clamp(l0 / 0.55, 0, 1);
-    const hMask = clamp((l0 - 0.45) / 0.55, 0, 1);
-    const toneAdj = g.shadows * 0.35 * sMask + g.highlights * 0.35 * hMask;
-    r += toneAdj;
-    gr += toneAdj;
-    b += toneAdj;
+    if (hasGamma) {
+      r = Math.pow(Math.max(0.0001, r), gammaR);
+      gr = Math.pow(Math.max(0.0001, gr), gammaG);
+      b = Math.pow(Math.max(0.0001, b), gammaB);
+    }
 
-    // Contrast
-    r = (r - 0.5) * contrastMul + 0.5;
-    gr = (gr - 0.5) * contrastMul + 0.5;
-    b = (b - 0.5) * contrastMul + 0.5;
+    if (hasToneShadowHigh) {
+      const l0 = 0.2126 * r + 0.7152 * gr + 0.0722 * b;
+      const sMask = 1 - clamp(l0 / 0.55, 0, 1);
+      const hMask = clamp((l0 - 0.45) / 0.55, 0, 1);
+      const toneAdj = g.shadows * 0.35 * sMask + g.highlights * 0.35 * hMask;
+      r += toneAdj;
+      gr += toneAdj;
+      b += toneAdj;
+    }
 
-    // Temperature & Tint
-    r += temp + tint * 0.5;
-    gr -= tint * 0.75;
-    b -= temp - tint * 0.5;
+    if (hasContrast) {
+      r = (r - 0.5) * contrastMul + 0.5;
+      gr = (gr - 0.5) * contrastMul + 0.5;
+      b = (b - 0.5) * contrastMul + 0.5;
+    }
 
-    // Saturation + Vibrance
-    const l1 = 0.2126 * r + 0.7152 * gr + 0.0722 * b;
-    r = l1 + (r - l1) * satMul;
-    gr = l1 + (gr - l1) * satMul;
-    b = l1 + (b - l1) * satMul;
+    if (hasTempTint) {
+      r += temp + tint * 0.5;
+      gr -= tint * 0.75;
+      b -= temp - tint * 0.5;
+    }
 
-    if (Math.abs(g.vibrance) > 0.005) {
+    if (hasSat) {
+      const l1 = 0.2126 * r + 0.7152 * gr + 0.0722 * b;
+      r = l1 + (r - l1) * satMul;
+      gr = l1 + (gr - l1) * satMul;
+      b = l1 + (b - l1) * satMul;
+    }
+
+    if (hasVibrance) {
       const mx = Math.max(r, gr, b);
       const mn = Math.min(r, gr, b);
       const boost = 1 + g.vibrance * (1 - clamp((mx - mn) * 1.4, 0, 1)) * 0.75;
@@ -520,7 +568,6 @@ export function applyGradeToPixelBuffer(
       b = l2 + (b - l2) * boost;
     }
 
-    // 8-Band HSL Secondary Color Mixer (DaVinci / Lightroom / Photoshop Camera Raw)
     if (g.hslActive) {
       const [hr, hg, hb] = applyHslSecondaryRgb(r, gr, b, g.hslBands, g.hslSoloBand);
       r = hr;
@@ -528,7 +575,6 @@ export function applyGradeToPixelBuffer(
       b = hb;
     }
 
-    // 256-entry RGB Tone Curve LUT
     if (hasCurve) {
       const ri = clamp(Math.round(r * 255), 0, 255);
       const gi = clamp(Math.round(gr * 255), 0, 255);
@@ -541,66 +587,60 @@ export function applyGradeToPixelBuffer(
       b = b + (cb - b) * cs;
     }
 
-    // 3D .cube LUT Trilinear Transform
-    if (g.lut3dStrength > 0.005 && g.lut3dSize >= 2) {
+    if (hasLut3d) {
       const [lr, lg, lb] = samplePackedLut3D(g.lut3dData, g.lut3dSize, r, gr, b);
       r = r + (lr - r) * g.lut3dStrength;
       gr = gr + (lg - gr) * g.lut3dStrength;
       b = b + (lb - b) * g.lut3dStrength;
     }
 
-    // Special Tonal Modes (Thermal, Night Vision, Infrared, X-Ray, Solarize)
-    if (mode === 1 && ms > 0.01) {
-      const lum = clamp(0.2126 * r + 0.7152 * gr + 0.0722 * b, 0, 1);
-      const [tr, tg, tb] = thermalPalette(lum);
-      r = r + (tr - r) * ms;
-      gr = gr + (tg - gr) * ms;
-      b = b + (tb - b) * ms;
-    } else if (mode === 2 && ms > 0.01) {
-      const lum = clamp((0.2126 * r + 0.7152 * gr + 0.0722 * b) * 1.28, 0, 1);
-      const nr = lum * 0.14;
-      const ng = Math.pow(lum, 0.8) * 1.05;
-      const nb = lum * 0.24;
-      r = r + (nr - r) * ms;
-      gr = gr + (ng - gr) * ms;
-      b = b + (nb - b) * ms;
-    } else if (mode === 6 && ms > 0.01) {
-      // Kodak Aerochrome Infrared
-      const irR = clamp(gr * 1.25 + r * 0.15, 0, 1);
-      const irG = clamp(b * 0.85 + r * 0.22, 0, 1);
-      const irB = clamp(b * 0.72 + gr * 0.15, 0, 1);
-      r = r + (irR - r) * ms;
-      gr = gr + (irG - gr) * ms;
-      b = b + (irB - b) * ms;
-    } else if (mode === 10 && ms > 0.01) {
-      // X-Ray Negative
-      const lum = clamp(1 - (0.2126 * r + 0.7152 * gr + 0.0722 * b), 0, 1);
-      const xr = Math.pow(lum, 1.25) * 0.52;
-      const xg = Math.pow(lum, 0.95) * 0.92;
-      const xb = Math.pow(lum, 0.82) * 1.08;
-      r = r + (xr - r) * ms;
-      gr = gr + (xg - gr) * ms;
-      b = b + (xb - b) * ms;
-    } else if (mode === 11 && ms > 0.01) {
-      // Sabattier Solarize
-      const sr = r > 0.5 ? (1 - r) * 2 : r * 2;
-      const sg = gr > 0.5 ? (1 - gr) * 2 : gr * 2;
-      const sb = b > 0.5 ? (1 - b) * 2 : b * 2;
-      r = r + (sr - r) * ms;
-      gr = gr + (sg - gr) * ms;
-      b = b + (sb - b) * ms;
+    if (hasSpecialTonal) {
+      if (mode === 1) {
+        const lum = clamp(0.2126 * r + 0.7152 * gr + 0.0722 * b, 0, 1);
+        const [tr, tg, tb] = thermalPalette(lum);
+        r = r + (tr - r) * ms;
+        gr = gr + (tg - gr) * ms;
+        b = b + (tb - b) * ms;
+      } else if (mode === 2) {
+        const lum = clamp((0.2126 * r + 0.7152 * gr + 0.0722 * b) * 1.28, 0, 1);
+        const nr = lum * 0.14;
+        const ng = Math.pow(lum, 0.8) * 1.05;
+        const nb = lum * 0.24;
+        r = r + (nr - r) * ms;
+        gr = gr + (ng - gr) * ms;
+        b = b + (nb - b) * ms;
+      } else if (mode === 6) {
+        const irR = clamp(gr * 1.25 + r * 0.15, 0, 1);
+        const irG = clamp(b * 0.85 + r * 0.22, 0, 1);
+        const irB = clamp(b * 0.72 + gr * 0.15, 0, 1);
+        r = r + (irR - r) * ms;
+        gr = gr + (irG - gr) * ms;
+        b = b + (irB - b) * ms;
+      } else if (mode === 10) {
+        const lum = clamp(1 - (0.2126 * r + 0.7152 * gr + 0.0722 * b), 0, 1);
+        const xr = Math.pow(lum, 1.25) * 0.52;
+        const xg = Math.pow(lum, 0.95) * 0.92;
+        const xb = Math.pow(lum, 0.82) * 1.08;
+        r = r + (xr - r) * ms;
+        gr = gr + (xg - gr) * ms;
+        b = b + (xb - b) * ms;
+      } else if (mode === 11) {
+        const sr = r > 0.5 ? (1 - r) * 2 : r * 2;
+        const sg = gr > 0.5 ? (1 - gr) * 2 : gr * 2;
+        const sb = b > 0.5 ? (1 - b) * 2 : b * 2;
+        r = r + (sr - r) * ms;
+        gr = gr + (sg - gr) * ms;
+        b = b + (sb - b) * ms;
+      }
     }
 
-    // Posterize (Graphic Novel / Pop Art banding)
-    if (g.posterize > 0.01) {
-      const levels = Math.max(2, Math.round(14 - g.posterize * 10.5));
-      r = Math.round(clamp(r, 0, 1) * levels) / levels;
-      gr = Math.round(clamp(gr, 0, 1) * levels) / levels;
-      b = Math.round(clamp(b, 0, 1) * levels) / levels;
+    if (hasPosterize) {
+      r = Math.round(clamp(r, 0, 1) * posterLevels) / posterLevels;
+      gr = Math.round(clamp(gr, 0, 1) * posterLevels) / posterLevels;
+      b = Math.round(clamp(b, 0, 1) * posterLevels) / posterLevels;
     }
 
-    // Soft Highlight Bloom (approximated cleanly on CPU thumbnails)
-    if (g.glow > 0.01) {
+    if (hasGlow) {
       const lum = 0.2126 * r + 0.7152 * gr + 0.0722 * b;
       const hi = clamp((lum - 0.45) / 0.55, 0, 1) * g.glow * 0.42;
       r = 1 - (1 - clamp(r, 0, 1)) * (1 - hi);
@@ -608,15 +648,12 @@ export function applyGradeToPixelBuffer(
       b = 1 - (1 - clamp(b, 0, 1)) * (1 - hi);
     }
 
-    // Spatial Finishing Overlays (Halftone, VHS/CRT Scanlines, Vignette, Cinema Scope 2.39:1)
-    if (hasSpatial) {
+    if (hasSpatialOverlay) {
       const pIdx = i >> 2;
       const px = pIdx % w;
       const py = (pIdx - px) / w;
-      const u = px / (w - 1);
-      const v = py / (h - 1);
 
-      if (g.halftone > 0.01) {
+      if (hasHalftone) {
         const lum = clamp(0.2126 * r + 0.7152 * gr + 0.0722 * b, 0, 1);
         const dot = (Math.sin(px * 1.45) * Math.sin(py * 1.45)) * 0.5 + 0.5;
         const ink = lum > dot * 0.92 ? 1.05 : 0.16;
@@ -626,17 +663,16 @@ export function applyGradeToPixelBuffer(
         b = b * (1 - mixK) + b * ink * mixK;
       }
 
-      if (g.vhs > 0.01 || mode === 2 || mode === 9) {
-        const scanAmt = Math.max(g.vhs * 0.22, mode === 2 ? 0.18 * ms : 0, mode === 9 ? 0.24 * ms : 0);
-        if (py % 2 === 0) {
-          const dim = 1 - scanAmt;
-          r *= dim;
-          gr *= dim;
-          b *= dim;
-        }
+      if (hasScanlines && (py & 1) === 0) {
+        const dim = 1 - scanAmt;
+        r *= dim;
+        gr *= dim;
+        b *= dim;
       }
 
-      if (g.vignette > 0.01) {
+      if (hasVignette) {
+        const u = px * invW1;
+        const v = py * invH1;
         const d = Math.hypot(u - 0.5, v - 0.5);
         const vig = clamp((d - 0.3) / 0.55, 0, 1) * g.vignette * 0.82;
         r *= 1 - vig;
@@ -644,9 +680,9 @@ export function applyGradeToPixelBuffer(
         b *= 1 - vig;
       }
 
-      if (g.letterbox > 0.01) {
-        const barH = 0.125 * g.letterbox;
-        if (v < barH || v > 1 - barH) {
+      if (hasLetterbox) {
+        const v = py * invH1;
+        if (v < letterBarH || v > 1 - letterBarH) {
           r = 0.02;
           gr = 0.02;
           b = 0.02;
