@@ -10,6 +10,7 @@ import {
   evaluateTrackKeyframes,
   upsertOrRemoveKeyframe,
 } from '../engine/keyframes';
+import { playbackClock } from '../engine/playbackClock';
 import { clamp } from '../utils/timecode';
 
 interface PropMeta {
@@ -62,6 +63,7 @@ export function KeyframeGraphDrawer({
   onClose,
 }: KeyframeGraphDrawerProps) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const playheadLineRef = useRef<SVGLineElement>(null);
   const [selectedKfId, setSelectedKfId] = useState<string | null>(null);
   const [dragHud, setDragHud] = useState<{ x: number; y: number; text: string } | null>(null);
 
@@ -156,9 +158,19 @@ export function KeyframeGraphDrawer({
   const addKeyframeAt = (tLocal: number, val?: number) => {
     if (!clip) return;
     const targetVal = val ?? evaluateTrackKeyframes(keyframes, tLocal, fallbackVal);
-    onUpdateClip(clip.id, (c) =>
-      upsertOrRemoveKeyframe(c, activeProp, tLocal, Number(targetVal.toFixed(meta.step < 1 ? 3 : 1)), 'upsert', 'ease-in-out')
-    );
+    onUpdateClip(clip.id, (c) => {
+      const nextClip = upsertOrRemoveKeyframe(
+        c,
+        activeProp,
+        tLocal,
+        Number(targetVal.toFixed(meta.step < 1 ? 3 : 1)),
+        'upsert',
+        'ease-in-out'
+      );
+      const created = nextClip.keyframes?.[activeProp]?.find((k) => Math.abs(k.time - tLocal) <= 0.05);
+      if (created) setSelectedKfId(created.id);
+      return nextClip;
+    });
   };
 
   const deleteKeyframe = (kfId: string) => {
@@ -248,6 +260,25 @@ export function KeyframeGraphDrawer({
   };
 
   const playheadX = timeToX(localTime);
+
+  // Zero-React-rerender 60fps SVG playhead line synced straight to playbackClock!
+  const clipStartRef = useRef(clip?.startTime ?? 0);
+  const durationRef = useRef(duration);
+  clipStartRef.current = clip?.startTime ?? 0;
+  durationRef.current = duration;
+
+  useEffect(() => {
+    const unsub = playbackClock.subscribeFrame((globalT) => {
+      const el = playheadLineRef.current;
+      if (!el) return;
+      const lt = clamp(globalT - clipStartRef.current, 0, durationRef.current);
+      const x = padL + clamp(lt / durationRef.current, 0, 1) * plotW;
+      const xs = x.toFixed(1);
+      el.setAttribute('x1', xs);
+      el.setAttribute('x2', xs);
+    });
+    return unsub;
+  }, [padL, plotW]);
 
   return (
     <div
@@ -524,8 +555,9 @@ export function KeyframeGraphDrawer({
                 vectorEffect="non-scaling-stroke"
               />
 
-              {/* Live Playhead Indicator */}
+              {/* Live 60fps Direct-DOM Playhead Indicator */}
               <line
+                ref={playheadLineRef}
                 x1={playheadX}
                 y1={padT - 4}
                 x2={playheadX}

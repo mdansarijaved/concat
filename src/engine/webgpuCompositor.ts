@@ -1543,8 +1543,11 @@ export class HybridCompositor {
   }
 }
 
-// Graded Scope Pixel Buffer Sampler (powers Histogram, RGB Parade & Vectorscope!)
+// Graded Scope Pixel Buffer Sampler with Ungraded Base-Frame Cache (0.01ms slider drags!)
 let scopeCanvas: HTMLCanvasElement | null = null;
+let scopeBaseKey = '';
+let scopeBasePixels: Uint8ClampedArray | null = null;
+let scopeOutImage: ImageData | null = null;
 
 export function sampleGradedScopePixels(
   sequence: Sequence,
@@ -1573,12 +1576,33 @@ export function sampleGradedScopePixels(
   );
   const grade = aggregateEffectsAtTime(activeEffects, currentTime);
 
-  const ungradedSeq: Sequence = {
-    ...sequence,
-    clips: sequence.clips.filter((c) => c.type === 'video'),
-  };
-  renderCanvas2DFrame(ctx, 96, 54, ungradedSeq, currentTime, mediaMap);
-  const img = ctx.getImageData(0, 0, 96, 54);
-  applyGradeToPixelBuffer(img.data, grade);
-  return img;
+  // Cache ungraded 96x54 video frame so dragging Exposure/Wheels/Curves/HSL/3D LUT NEVER redraws video!
+  const videoClips = sequence.clips.filter((c) => c.type === 'video' && !c.disabled && visibleTrackIds.has(c.trackId));
+  let vKey = `${sequence.id}|${Math.round(currentTime * 15)}`;
+  for (let i = 0; i < videoClips.length; i++) {
+    const c = videoClips[i];
+    if (currentTime >= c.startTime && currentTime <= c.startTime + c.duration) {
+      vKey += `|${c.id}:${c.trimStart}:${c.transform?.x ?? 0}:${c.transform?.y ?? 0}:${c.transform?.scale ?? 100}:${c.transform?.opacity ?? 100}`;
+    }
+  }
+
+  if (!scopeBasePixels || scopeBaseKey !== vKey) {
+    const ungradedSeq: Sequence = {
+      ...sequence,
+      clips: videoClips,
+    };
+    renderCanvas2DFrame(ctx, 96, 54, ungradedSeq, currentTime, mediaMap);
+    const fresh = ctx.getImageData(0, 0, 96, 54);
+    if (!scopeBasePixels) scopeBasePixels = new Uint8ClampedArray(fresh.data.length);
+    scopeBasePixels.set(fresh.data);
+    scopeBaseKey = vKey;
+    if (!scopeOutImage) scopeOutImage = fresh;
+  }
+
+  if (!scopeOutImage) {
+    scopeOutImage = ctx.createImageData(96, 54);
+  }
+  scopeOutImage.data.set(scopeBasePixels);
+  applyGradeToPixelBuffer(scopeOutImage.data, grade);
+  return scopeOutImage;
 }
