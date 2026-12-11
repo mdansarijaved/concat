@@ -188,6 +188,32 @@ export function TimelinePanel({
     w: number;
     h: number;
   } | null>(null);
+  const [viewportRange, setViewportRange] = useState<{ startPx: number; endPx: number }>({
+    startPx: 0,
+    endPx: 1400,
+  });
+  const scrollRafRef = useRef<number>(0);
+
+  useEffect(() => {
+    const vp = lanesViewportRef.current;
+    if (!vp) return;
+    const syncRange = () => {
+      const startPx = vp.scrollLeft;
+      const endPx = startPx + Math.max(800, vp.clientWidth);
+      setViewportRange((prev) =>
+        Math.abs(prev.startPx - startPx) < 40 && Math.abs(prev.endPx - endPx) < 40
+          ? prev
+          : { startPx, endPx }
+      );
+    };
+    syncRange();
+    const ro = new ResizeObserver(syncRange);
+    ro.observe(vp);
+    return () => {
+      ro.disconnect();
+      if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+    };
+  }, [zoom, totalDuration]);
 
   const updateDragHud = (hud: { x: number; y: number; text: string } | null) => {
     const el = dragHudRef.current;
@@ -254,21 +280,50 @@ export function TimelinePanel({
     if (zoom >= 85) return 1;
     if (zoom >= 50) return 2;
     if (zoom >= 22) return 5;
-    return 10;
+    if (zoom >= 9) return 10;
+    if (zoom >= 4) return 30;
+    if (zoom >= 1.8) return 60;
+    if (zoom >= 0.7) return 180;
+    if (zoom >= 0.35) return 300;
+    return 600;
   }, [zoom]);
+
+  const viewWindowSec = useMemo(() => {
+    const overscanPx = 480;
+    const safeZoom = Math.max(0.15, zoom);
+    const startSec = Math.max(0, (viewportRange.startPx - overscanPx) / safeZoom);
+    const endSec = Math.min(timelineSeconds, (viewportRange.endPx + overscanPx) / safeZoom);
+    return { startSec, endSec };
+  }, [viewportRange, zoom, timelineSeconds]);
 
   const rulerTicks = useMemo(() => {
     const arr: number[] = [];
-    for (let t = 0; t <= timelineSeconds; t += majorStepSec) {
+    const first = Math.floor(viewWindowSec.startSec / majorStepSec) * majorStepSec;
+    const last = Math.min(timelineSeconds, viewWindowSec.endSec + majorStepSec);
+    for (let t = Math.max(0, first); t <= last; t += majorStepSec) {
       arr.push(t);
     }
     return arr;
-  }, [timelineSeconds, majorStepSec]);
+  }, [viewWindowSec, timelineSeconds, majorStepSec]);
 
   const handleLanesScroll = () => {
-    if (lanesViewportRef.current && headersScrollRef.current) {
-      headersScrollRef.current.scrollTop = lanesViewportRef.current.scrollTop;
+    const vp = lanesViewportRef.current;
+    if (vp && headersScrollRef.current) {
+      headersScrollRef.current.scrollTop = vp.scrollTop;
     }
+    if (!vp || scrollRafRef.current) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = 0;
+      const cur = lanesViewportRef.current;
+      if (!cur) return;
+      const startPx = cur.scrollLeft;
+      const endPx = startPx + Math.max(800, cur.clientWidth);
+      setViewportRange((prev) =>
+        Math.abs(prev.startPx - startPx) < 40 && Math.abs(prev.endPx - endPx) < 40
+          ? prev
+          : { startPx, endPx }
+      );
+    });
   };
 
   const clientXToTime = (clientX: number): number => {
@@ -1003,14 +1058,14 @@ export function TimelinePanel({
           <button
             className="tool-btn"
             title="Zoom Out (-)"
-            onClick={() => onSetZoom(clamp(zoom * 0.78, 12, 160))}
+            onClick={() => onSetZoom(clamp(zoom * 0.72, 0.18, 160))}
           >
             <Minus size={13.5} />
           </button>
           <button
             className="tool-btn"
             title="Zoom In (+)"
-            onClick={() => onSetZoom(clamp(zoom * 1.28, 12, 160))}
+            onClick={() => onSetZoom(clamp(zoom * 1.38, 0.18, 160))}
           >
             <Plus size={13.5} />
           </button>
@@ -1103,8 +1158,8 @@ export function TimelinePanel({
           onWheel={(e) => {
             if (e.ctrlKey || e.metaKey) {
               e.preventDefault();
-              const factor = e.deltaY < 0 ? 1.15 : 0.87;
-              onSetZoom(clamp(zoom * factor, 12, 160));
+              const factor = e.deltaY < 0 ? 1.18 : 0.85;
+              onSetZoom(clamp(zoom * factor, 0.18, 160));
             }
           }}
           style={{
@@ -1199,15 +1254,26 @@ export function TimelinePanel({
                   }}
                 >
                   {laneClips.map((clip) => {
-                    const leftPx = clip.startTime * zoom;
-                    const widthPx = Math.max(22, clip.duration * zoom);
                     const isSelected = selectedClipIdSet.has(clip.id);
+                    // Viewport culling: keep DOM O(visible) even on 1-hour timelines with 500+ clips
+                    if (
+                      !isSelected &&
+                      (clip.startTime + clip.duration < viewWindowSec.startSec ||
+                        clip.startTime > viewWindowSec.endSec)
+                    ) {
+                      return null;
+                    }
+                    const leftPx = clip.startTime * zoom;
+                    const widthPx = Math.max(3, clip.duration * zoom);
+                    const showCompactDetail = widthPx >= 26;
                     const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
-                    const kfTimes = clip.keyframes ? getAllClipKeyframeTimes(clip) : [];
+                    const kfTimes = clip.keyframes && widthPx >= 24 ? getAllClipKeyframeTimes(clip) : [];
 
                     const frameW = Math.max(46, Math.round((rowH - 22) * 1.48));
                     const frameCount =
-                      clip.type === 'video' ? Math.max(1, Math.min(28, Math.ceil(widthPx / frameW))) : 0;
+                      clip.type === 'video' && showCompactDetail
+                        ? Math.max(1, Math.min(28, Math.ceil(widthPx / frameW)))
+                        : 0;
 
                     return (
                       <div
@@ -1224,7 +1290,7 @@ export function TimelinePanel({
                           setContextMenu({ x: e.clientX, y: e.clientY, clipId: clip.id });
                         }}
                       >
-                        {!track.locked && toolMode === 'select' && (
+                        {!track.locked && toolMode === 'select' && widthPx >= 18 && (
                           <>
                             <div
                               className="clip-trim-handle left"
@@ -1260,14 +1326,16 @@ export function TimelinePanel({
 
                         {clip.type === 'video' && (
                           <>
-                            <div className="video-clip-header">
-                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{clip.name}</span>
-                              {(clip.transitionIn || clip.transitionOut) && (
-                                <span className="clip-trans-tag">TR</span>
-                              )}
-                            </div>
+                            {showCompactDetail && (
+                              <div className="video-clip-header">
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{clip.name}</span>
+                                {(clip.transitionIn || clip.transitionOut) && widthPx >= 46 && (
+                                  <span className="clip-trans-tag">TR</span>
+                                )}
+                              </div>
+                            )}
                             <div className="video-clip-filmstrip" style={{ position: 'relative' }}>
-                              {Array.from({ length: frameCount }).map((_, idx) => {
+                              {frameCount > 0 && Array.from({ length: frameCount }).map((_, idx) => {
                                 const frames = media?.filmstripFrames;
                                 const src =
                                   frames && frames.length > 0
@@ -1385,9 +1453,9 @@ export function TimelinePanel({
 
                         {clip.type === 'audio' && (
                           <>
-                            <div className="audio-clip-header">{clip.name}</div>
+                            {showCompactDetail && <div className="audio-clip-header">{clip.name}</div>}
                             <div className="audio-waveform-wrap" style={{ position: 'relative' }}>
-                              {(() => {
+                              {widthPx >= 18 && (() => {
                                 const bars = Math.max(10, Math.min(90, Math.floor(widthPx / 3.5)));
                                 return (
                                   <svg

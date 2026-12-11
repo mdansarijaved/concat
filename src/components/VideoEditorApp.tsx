@@ -148,12 +148,18 @@ export function VideoEditorApp() {
     };
   }, [state]);
 
-  // Preload active sequence 4K media cleanly (avoids wasted prefetch bandwidth on unused clips)
+  // Preload active sequence 4K media cleanly (capped to <= 8 distinct video decoders to protect GPU hardware pool on 1hr+ projects)
   useEffect(() => {
     const activeIds = new Set<string>();
-    activeSequence.clips.forEach((c) => {
-      if (c.mediaId) activeIds.add(c.mediaId);
-    });
+    let videoCount = 0;
+    for (const c of activeSequence.clips) {
+      if (!c.mediaId || activeIds.has(c.mediaId)) continue;
+      if (c.type === 'video') {
+        if (videoCount >= 8) continue;
+        videoCount++;
+      }
+      activeIds.add(c.mediaId);
+    }
     mediaCache.preloadLibrary(state.mediaLibrary, activeIds);
   }, [state.mediaLibrary, activeSequence.clips]);
 
@@ -347,7 +353,7 @@ export function VideoEditorApp() {
   );
 
   const handleFitTimeline = useCallback(() => {
-    const targetZoom = clamp(Math.round(920 / Math.max(12, totalDuration + 4)), 14, 120);
+    const targetZoom = clamp(900 / Math.max(12, totalDuration + 4), 0.18, 120);
     setZoom(targetZoom);
   }, [totalDuration]);
 
@@ -822,10 +828,10 @@ export function VideoEditorApp() {
         setShortcutsOpen((v) => !v);
       } else if (e.key === '=' || e.key === '+') {
         e.preventDefault();
-        setZoom((z) => clamp(z * 1.2, 12, 160));
+        setZoom((z) => clamp(z * 1.25, 0.18, 160));
       } else if (e.key === '-') {
         e.preventDefault();
-        setZoom((z) => clamp(z * 0.82, 12, 160));
+        setZoom((z) => clamp(z * 0.78, 0.18, 160));
       }
     };
 
@@ -980,8 +986,8 @@ export function VideoEditorApp() {
         onToggleSnapping={() => setSnapping((v) => !v)}
         onToggleLeftPanel={() => setLeftCollapsed((v) => !v)}
         onToggleInspector={() => setShowInspector((v) => !v)}
-        onZoomIn={() => setZoom((z) => clamp(z * 1.25, 12, 160))}
-        onZoomOut={() => setZoom((z) => clamp(z * 0.8, 12, 160))}
+        onZoomIn={() => setZoom((z) => clamp(z * 1.32, 0.18, 160))}
+        onZoomOut={() => setZoom((z) => clamp(z * 0.74, 0.18, 160))}
         onFitTimeline={handleFitTimeline}
         onChangeFps={(fps) => store.setSequenceFormat(activeSequence.width, activeSequence.height, fps)}
         onOpenCommandPalette={() => setPaletteOpen(true)}
@@ -1030,8 +1036,13 @@ export function VideoEditorApp() {
           onLoadTemplate={(tpl) => {
             playbackClock.pause();
             store.loadTemplate(tpl);
-            playbackClock.seek(tpl === 'creator' ? 10.1 : 1.5, true);
-            showToast('Loaded sequence template');
+            playbackClock.seek(tpl === 'creator' ? 10.1 : tpl === 'feature45' ? 0.5 : 1.5, true);
+            if (tpl === 'feature45') {
+              setZoom(clamp(900 / 2710, 0.18, 120));
+            } else {
+              setZoom(31);
+            }
+            showToast(tpl === 'feature45' ? 'Loaded 45-min 4K60 Feature Edit (2,700s)' : 'Loaded sequence template');
           }}
         />
 

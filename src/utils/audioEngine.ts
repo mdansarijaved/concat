@@ -36,6 +36,8 @@ class TimelineAudioEngine {
   private masterGainDb = 0;
   private demoLevel = 0;
   private demoTrackId: string | null = null;
+  private liveSchedulerTimer: number | null = null;
+  private scheduledLiveClipIds = new Set<string>();
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -152,6 +154,146 @@ class TimelineAudioEngine {
     }
   }
 
+  private scheduleLiveWindow(
+    ctx: AudioContext,
+    sequence: Sequence,
+    playStartCtxTime: number,
+    playStartSeqTime: number,
+    shuttleRate: number,
+    mediaMap: Map<string, MediaItem>,
+    lookaheadSec = 30
+  ) {
+    const elapsedSeq = Math.max(0, (ctx.currentTime - playStartCtxTime) * shuttleRate);
+    const currentSeqTime = playStartSeqTime + elapsedSeq;
+    const windowEnd = currentSeqTime + lookaheadSec * Math.max(1, shuttleRate);
+
+    for (const clip of sequence.clips) {
+      if (clip.disabled || this.scheduledLiveClipIds.has(clip.id)) continue;
+      if (clip.type !== 'audio' && clip.type !== 'video') continue;
+
+      const clipEnd = clip.startTime + clip.duration;
+      if (clipEnd <= currentSeqTime || clip.startTime > windowEnd) continue;
+
+      const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
+      if (!media) continue;
+
+      const buffer = mediaCache.getAudioBuffer(media.id);
+      if (!buffer) continue;
+
+      this.scheduledLiveClipIds.add(clip.id);
+      const bus = this.getOrCreateTrackBus(ctx, clip.trackId);
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      const speed = (clip.audio?.speed ?? 1) * shuttleRate;
+      src.playbackRate.value = clamp(speed, 0.25, 4);
+
+      const gain = ctx.createGain();
+      const vol = clip.audio?.muted ? 0 : clamp((clip.audio?.volume ?? 100) / 100, 0, 2);
+      const when = Math.max(
+        ctx.currentTime,
+        playStartCtxTime + (clip.startTime - playStartSeqTime) / shuttleRate
+      );
+      const offsetInClip = Math.max(0, currentSeqTime - clip.startTime);
+      const bufferOffset = clamp(
+        clip.trimStart + offsetInClip * (clip.audio?.speed ?? 1),
+        0,
+        Math.max(0.01, buffer.duration - 0.01)
+      );
+      const remaining = Math.max(0.01, (clip.duration - offsetInClip) / shuttleRate);
+
+      const fadeIn = clip.audio?.fadeIn ?? 0;
+      const fadeOut = clip.audio?.fadeOut ?? 0;
+      if (fadeIn > 0.02 && offsetInClip < fadeIn && vol > 0.001) {
+        const startVol = offsetInClip > 0 ? Math.max(0.001, vol * (offsetInClip / fadeIn)) : 0.001;
+        gain.gain.setValueAtTime(startVol, when);
+        gain.gain.linearRampToValueAtTime(vol, when + Math.min(remaining, (fadeIn - offsetInClip) / shuttleRate));
+      } else {
+        gain.gain.setValueAtTime(vol, when);
+      }
+      if (fadeOut > 0.02 && remaining > 0.05 && vol > 0.001) {
+        const fadeOutStart = Math.max(when, when + remaining - fadeOut / shuttleRate);
+        gain.gain.setValueAtTime(vol, fadeOutStart);
+        gain.gain.linearRampToValueAtTime(0.001, when + remaining);
+      }
+
+      const eq = clip.audio?.eq;
+      const low = ctx.createBiquadFilter();
+      low.type = 'lowshelf';
+      low.frequency.value = 180;
+      low.gain.value = eq?.low ?? 0;
+
+      const mid = ctx.createBiquadFilter();
+      mid.type = 'peaking';
+      mid.frequency.value = 1200;
+      mid.Q.value = 1.0;
+      mid.gain.value = eq?.mid ?? 0;
+
+      const high = ctx.createBiquadFilter();
+      high.type = 'highshelf';
+      high.frequency.value = 6000;
+      high.gain.value = eq?.high ?? 0;
+
+      src.connect(low);
+      low.connect(mid);
+      mid.connect(high);
+
+      let comp: DynamicsCompressorNode | null = null;
+      if (eq?.compressor) {
+        comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = -18;
+        comp.ratio.value = 4;
+        comp.attack.value = 0.008;
+        comp.release.value = 0.16;
+        high.connect(comp);
+        comp.connect(gain);
+      } else {
+        high.connect(gain);
+      }
+
+      const panner = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+      if (panner) {
+        panner.pan.value = clamp(clip.audio?.pan ?? 0, -1, 1);
+        gain.connect(panner);
+        panner.connect(bus.gain);
+      } else {
+        gain.connect(bus.gain);
+      }
+
+      const nodeRecord: ActiveAudioNode = {
+        trackId: clip.trackId,
+        source: src,
+        gain,
+        low,
+        mid,
+        high,
+        panner,
+      };
+      src.onended = () => {
+        if (this.activeNodes.get(clip.id) === nodeRecord) {
+          this.activeNodes.delete(clip.id);
+        }
+        try {
+          src.disconnect();
+          low.disconnect();
+          mid.disconnect();
+          high.disconnect();
+          comp?.disconnect();
+          gain.disconnect();
+          panner?.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+
+      try {
+        src.start(when, bufferOffset, remaining * shuttleRate);
+        this.activeNodes.set(clip.id, nodeRecord);
+      } catch {
+        this.scheduledLiveClipIds.delete(clip.id);
+      }
+    }
+  }
+
   startPlayback(
     sequence: Sequence,
     startTime: number,
@@ -177,106 +319,13 @@ class TimelineAudioEngine {
       }
     }
 
-    for (const clip of sequence.clips) {
-      if (clip.disabled) continue;
-      if (clip.type !== 'audio' && clip.type !== 'video') continue;
-
-      const clipEnd = clip.startTime + clip.duration;
-      if (clipEnd <= startTime) continue;
-
-      const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
-      if (!media) continue;
-
-      const buffer = mediaCache.getAudioBuffer(media.id);
-      if (buffer) {
-        const bus = this.getOrCreateTrackBus(ctx, clip.trackId);
-        const src = ctx.createBufferSource();
-        src.buffer = buffer;
-        const speed = (clip.audio?.speed ?? 1) * shuttleRate;
-        src.playbackRate.value = clamp(speed, 0.25, 4);
-
-        const gain = ctx.createGain();
-        const vol = clip.audio?.muted ? 0 : clamp((clip.audio?.volume ?? 100) / 100, 0, 2);
-        const when = now + Math.max(0, (clip.startTime - startTime) / shuttleRate);
-        const offsetInClip = Math.max(0, startTime - clip.startTime);
-        const bufferOffset = clamp(
-          clip.trimStart + offsetInClip * (clip.audio?.speed ?? 1),
-          0,
-          Math.max(0.01, buffer.duration - 0.01)
-        );
-        const remaining = Math.max(0.01, (clip.duration - offsetInClip) / shuttleRate);
-
-        const fadeIn = clip.audio?.fadeIn ?? 0;
-        const fadeOut = clip.audio?.fadeOut ?? 0;
-        if (fadeIn > 0.02 && offsetInClip < fadeIn && vol > 0.001) {
-          gain.gain.setValueAtTime(0.001, when);
-          gain.gain.linearRampToValueAtTime(vol, when + Math.min(remaining, (fadeIn - offsetInClip) / shuttleRate));
-        } else {
-          gain.gain.setValueAtTime(vol, when);
-        }
-        if (fadeOut > 0.02 && remaining > 0.05 && vol > 0.001) {
-          const fadeOutStart = Math.max(when, when + remaining - fadeOut / shuttleRate);
-          gain.gain.setValueAtTime(vol, fadeOutStart);
-          gain.gain.linearRampToValueAtTime(0.001, when + remaining);
-        }
-
-        const eq = clip.audio?.eq;
-        const low = ctx.createBiquadFilter();
-        low.type = 'lowshelf';
-        low.frequency.value = 180;
-        low.gain.value = eq?.low ?? 0;
-
-        const mid = ctx.createBiquadFilter();
-        mid.type = 'peaking';
-        mid.frequency.value = 1200;
-        mid.Q.value = 1.0;
-        mid.gain.value = eq?.mid ?? 0;
-
-        const high = ctx.createBiquadFilter();
-        high.type = 'highshelf';
-        high.frequency.value = 6000;
-        high.gain.value = eq?.high ?? 0;
-
-        src.connect(low);
-        low.connect(mid);
-        mid.connect(high);
-
-        if (eq?.compressor) {
-          const comp = ctx.createDynamicsCompressor();
-          comp.threshold.value = -18;
-          comp.ratio.value = 4;
-          comp.attack.value = 0.008;
-          comp.release.value = 0.16;
-          high.connect(comp);
-          comp.connect(gain);
-        } else {
-          high.connect(gain);
-        }
-
-        const panner = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
-        if (panner) {
-          panner.pan.value = clamp(clip.audio?.pan ?? 0, -1, 1);
-          gain.connect(panner);
-          panner.connect(bus.gain);
-        } else {
-          gain.connect(bus.gain);
-        }
-
-        try {
-          src.start(when, bufferOffset, remaining * shuttleRate);
-          this.activeNodes.set(clip.id, {
-            trackId: clip.trackId,
-            source: src,
-            gain,
-            low,
-            mid,
-            high,
-            panner,
-          });
-        } catch {
-          // ignore bounds error
-        }
-      }
+    // Sliding-window lookahead scheduler keeps active WebAudio node count O(1) even on 1-hour+ timelines
+    this.scheduleLiveWindow(ctx, sequence, now, startTime, shuttleRate, mediaMap, 30);
+    if (typeof window !== 'undefined') {
+      this.liveSchedulerTimer = window.setInterval(() => {
+        if (!this.ctx || this.ctx.state !== 'running') return;
+        this.scheduleLiveWindow(this.ctx, sequence, now, startTime, shuttleRate, mediaMap, 30);
+      }, 4000);
     }
 
     // Soft ambient studio cadence for built-in demo speech clips
@@ -495,19 +544,31 @@ class TimelineAudioEngine {
         const gain = ctx.createGain();
         const fadeIn = clip.audio?.fadeIn ?? 0;
         const fadeOut = clip.audio?.fadeOut ?? 0;
+        const sliceStartSeq = Math.max(clip.startTime, startTime);
+        const sliceEndSeq = Math.min(clipEnd, endTime);
         let envelopeEnd = when;
         if (fadeIn > 0.02 && offsetInClip < fadeIn) {
-          envelopeEnd = when + Math.min(dur, fadeIn - offsetInClip);
-          gain.gain.setValueAtTime(0.001, when);
-          gain.gain.linearRampToValueAtTime(baseVol, envelopeEnd);
+          const fadeInRemaining = fadeIn - offsetInClip;
+          const rampDur = Math.min(dur, fadeInRemaining);
+          const startGain = offsetInClip > 0 ? Math.max(0.001, baseVol * (offsetInClip / fadeIn)) : 0.001;
+          const endGain = Math.max(0.001, baseVol * Math.min(1, (offsetInClip + rampDur) / fadeIn));
+          envelopeEnd = when + rampDur;
+          gain.gain.setValueAtTime(startGain, when);
+          gain.gain.linearRampToValueAtTime(endGain, envelopeEnd);
         } else {
           gain.gain.setValueAtTime(baseVol, when);
         }
-        if (fadeOut > 0.02 && dur > 0.05) {
-          const fadeOutStart = Math.max(envelopeEnd, when + dur - fadeOut);
-          if (when + dur > fadeOutStart) {
-            gain.gain.setValueAtTime(baseVol, fadeOutStart);
-            gain.gain.linearRampToValueAtTime(0.001, when + dur);
+        // Chunk-boundary-safe fade-out: ONLY ramp during the clip's true [clipEnd - fadeOut, clipEnd] tail
+        const trueFadeOutStartSeq = clipEnd - fadeOut;
+        if (fadeOut > 0.02 && sliceEndSeq > trueFadeOutStartSeq + 0.005) {
+          const clampedStartSeq = Math.max(sliceStartSeq, trueFadeOutStartSeq);
+          const rampStart = Math.max(envelopeEnd, when + (clampedStartSeq - sliceStartSeq));
+          const rampEnd = when + (sliceEndSeq - sliceStartSeq);
+          if (rampEnd > rampStart + 0.001) {
+            const startFrac = clamp((clipEnd - clampedStartSeq) / fadeOut, 0, 1);
+            const endFrac = clamp((clipEnd - sliceEndSeq) / fadeOut, 0, 1);
+            gain.gain.setValueAtTime(Math.max(0.001, baseVol * startFrac), rampStart);
+            gain.gain.linearRampToValueAtTime(Math.max(0.001, baseVol * endFrac), rampEnd);
           }
         }
 
@@ -567,11 +628,13 @@ class TimelineAudioEngine {
             const endRatio = clamp((offsetInClip + dur) / Math.max(0.1, clip.duration), startRatio + 0.01, 1);
             const curveCount = Math.max(2, Math.min(256, Math.round(dur * 16)));
             const curve = new Float32Array(curveCount);
+            const applyLeadingEdge = offsetInClip <= 0.005;
+            const applyTrailingEdge = clipEnd <= endTime + 0.005;
             for (let k = 0; k < curveCount; k++) {
               const r = startRatio + (k / Math.max(1, curveCount - 1)) * (endRatio - startRatio);
               const amp = wave[Math.min(wave.length - 1, Math.floor(r * wave.length))] ?? 0.3;
               const edgeFade =
-                k === 0 || k === curveCount - 1 ? 0.15 : 1;
+                (k === 0 && applyLeadingEdge) || (k === curveCount - 1 && applyTrailingEdge) ? 0.15 : 1;
               curve[k] = clamp(amp * baseVol * 0.055 * edgeFade, 0.0001, 0.14);
             }
             // Do NOT schedule setValueAtTime at the exact same timestamp `when` as setValueCurveAtTime
@@ -596,13 +659,68 @@ class TimelineAudioEngine {
     return sources;
   }
 
-  /** Renders an offline 48kHz stereo AudioBuffer for deterministic WebCodecs MP4 export. */
+  /**
+   * Decodes every unique audible media source in [startTime, endTime] once upfront so chunked
+   * offline audio rendering across 45–60+ minute timelines never re-fetches or OOMs.
+   * Returns true if at least one audible audio/video clip overlaps the range.
+   */
+  async ensureTimelineAudioDecoded(
+    sequence: Sequence,
+    startTime: number,
+    endTime: number,
+    mediaMap: Map<string, MediaItem>
+  ): Promise<boolean> {
+    const trackMap = new Map(sequence.tracks.map((t) => [t.id, t]));
+    const hasSoloTrack = sequence.tracks.some((t) => Boolean(t.solo));
+    const decodePromises: Promise<AudioBuffer | undefined>[] = [];
+    const seenMedia = new Set<string>();
+    const candidateClips: { type: 'audio' | 'video'; mediaId: string }[] = [];
+
+    for (const clip of sequence.clips) {
+      const trk = trackMap.get(clip.trackId);
+      if (
+        clip.disabled ||
+        trk?.muted ||
+        (hasSoloTrack && !trk?.solo) ||
+        (clip.type !== 'audio' && clip.type !== 'video') ||
+        clip.audio?.muted
+      ) {
+        continue;
+      }
+      const clipEnd = clip.startTime + clip.duration;
+      if (clipEnd <= startTime || clip.startTime >= endTime) continue;
+      if (!clip.mediaId) continue;
+
+      const media = mediaMap.get(clip.mediaId);
+      if (!media) continue;
+      candidateClips.push({ type: clip.type, mediaId: media.id });
+
+      if (!seenMedia.has(media.id)) {
+        seenMedia.add(media.id);
+        if (!mediaCache.getAudioBuffer(media.id) && media.url) {
+          decodePromises.push(mediaCache.ensureAudioDecoded(media));
+        }
+      }
+    }
+
+    if (decodePromises.length > 0) {
+      await Promise.all(decodePromises);
+    }
+
+    return candidateClips.some(
+      (c) => c.type === 'audio' || Boolean(mediaCache.getAudioBuffer(c.mediaId))
+    );
+  }
+
+  /** Renders an offline 48kHz stereo AudioBuffer slice for deterministic WebCodecs MP4 export. */
   async renderOfflineAudioMix(
     sequence: Sequence,
     startTime: number,
     endTime: number,
     mediaMap: Map<string, MediaItem>,
-    sampleRate = 48000
+    sampleRate = 48000,
+    skipDecode = false,
+    exactFrameCount?: number
   ): Promise<AudioBuffer | null> {
     try {
       const OfflineCtx =
@@ -610,24 +728,14 @@ class TimelineAudioEngine {
         (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext;
       if (!OfflineCtx) return null;
 
-      // Ensure audio/video clip waveforms are decoded before offline mix rendering
-      const decodePromises: Promise<AudioBuffer | undefined>[] = [];
-      const seenMedia = new Set<string>();
-      for (const clip of sequence.clips) {
-        if (clip.disabled || (clip.type !== 'audio' && clip.type !== 'video') || clip.audio?.muted) continue;
-        if (!clip.mediaId || seenMedia.has(clip.mediaId)) continue;
-        seenMedia.add(clip.mediaId);
-        const media = mediaMap.get(clip.mediaId);
-        if (media && !mediaCache.getAudioBuffer(media.id)) {
-          decodePromises.push(mediaCache.ensureAudioDecoded(media));
-        }
-      }
-      if (decodePromises.length > 0) {
-        await Promise.all(decodePromises);
+      if (!skipDecode) {
+        await this.ensureTimelineAudioDecoded(sequence, startTime, endTime, mediaMap);
       }
 
-      const duration = Math.max(0.1, endTime - startTime);
-      const frameCount = Math.max(1, Math.ceil(duration * sampleRate));
+      const duration = Math.max(0.01, endTime - startTime);
+      const frameCount = exactFrameCount
+        ? Math.max(1, Math.round(exactFrameCount))
+        : Math.max(1, Math.ceil(duration * sampleRate));
       const offlineCtx = new OfflineCtx(2, frameCount, sampleRate);
       const sources = this.scheduleSequenceAudioGraph(
         offlineCtx,
@@ -686,6 +794,11 @@ class TimelineAudioEngine {
   }
 
   stopAll() {
+    if (this.liveSchedulerTimer !== null) {
+      window.clearInterval(this.liveSchedulerTimer);
+      this.liveSchedulerTimer = null;
+    }
+    this.scheduledLiveClipIds.clear();
     this.demoLevel = 0;
     this.demoTrackId = null;
     this.activeNodes.forEach(({ source, gain, low, mid, high, panner }) => {

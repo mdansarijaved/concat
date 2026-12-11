@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Cpu, Download, Film, Loader2, X } from 'lucide-react';
+import { CheckCircle2, Cpu, Download, Film, HardDrive, Loader2, X } from 'lucide-react';
 import { MediaItem, Sequence } from '../types/editor';
 import { HybridCompositor } from '../engine/webgpuCompositor';
 import { formatTimecode } from '../utils/timecode';
@@ -15,7 +15,10 @@ import {
   computeExportBitrate,
   formatMbps,
 } from '../data/resolutionPresets';
-import { exportTimelineToVideo } from '../utils/mp4Exporter';
+import {
+  ExportWritableFileStream,
+  exportTimelineToVideo,
+} from '../utils/mp4Exporter';
 import { playbackClock } from '../engine/playbackClock';
 
 interface ExportModalProps {
@@ -24,6 +27,36 @@ interface ExportModalProps {
   mediaMap: Map<string, MediaItem>;
   totalDuration: number;
   onClose: () => void;
+}
+
+interface SaveFilePickerHandle {
+  name?: string;
+  createWritable: () => Promise<ExportWritableFileStream>;
+}
+
+type ShowSaveFilePickerFn = (options?: {
+  suggestedName?: string;
+  types?: { description?: string; accept: Record<string, string[]> }[];
+}) => Promise<SaveFilePickerHandle>;
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(2)} GB`;
+  const mb = bytes / (1024 * 1024);
+  return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
+}
+
+function formatClock(sec: number | null): string {
+  if (sec === null || !Number.isFinite(sec) || sec < 0) return '—';
+  const total = Math.round(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 export function ExportModal({
@@ -40,40 +73,39 @@ export function ExportModal({
     sequence.outPoint !== undefined &&
     sequence.outPoint > sequence.inPoint;
 
+  const supportsDiskStreaming =
+    typeof window !== 'undefined' &&
+    typeof (window as unknown as { showSaveFilePicker?: ShowSaveFilePickerFn }).showSaveFilePicker ===
+      'function';
+
   const [fileName, setFileName] = useState(projectName || 'ProjectOne');
   const [resPreset, setResPreset] = useState<string>('match');
   const [customWidth, setCustomWidth] = useState<number>(sequence.width || 3840);
   const [customHeight, setCustomHeight] = useState<number>(sequence.height || 2160);
   const [fps, setFps] = useState<number>(sequence.fps || 60);
   const [bitrateProfile, setBitrateProfile] = useState<BitrateProfile>('master');
-  const [rangeMode, setRangeMode] = useState<'full' | 'workarea'>(hasWorkArea ? 'workarea' : 'full');
+  const [rangeMode, setRangeMode] = useState<'full' | 'workarea' | 'custom'>(
+    hasWorkArea ? 'workarea' : 'full'
+  );
+  const [customStartSec, setCustomStartSec] = useState<number>(0);
+  const [customEndSec, setCustomEndSec] = useState<number>(Math.round(totalDuration * 10) / 10);
   const [includeAudio, setIncludeAudio] = useState(true);
 
-  const [status, setStatus] = useState<'idle' | 'rendering' | 'done' | 'error'>('idle');
-  const [progress, setProgress] = useState(0);
-  const [renderMeta, setRenderMeta] = useState<{
-    backend: string;
-    frame: number;
-    totalFrames: number;
-    codecLabel: string;
-    phase: string;
-  }>({
-    backend: 'WebGPU',
-    frame: 0,
-    totalFrames: 0,
-    codecLabel: 'H.264 MP4',
-    phase: 'Encoding MP4',
-  });
-  const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
-  const [downloadExt, setDownloadExt] = useState<'mp4' | 'webm'>('mp4');
-  const [fileSizeMb, setFileSizeMb] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const clampedCustomStart = Math.max(0, Math.min(totalDuration - 0.5, customStartSec));
+  const clampedCustomEnd = Math.max(clampedCustomStart + 0.5, Math.min(totalDuration, customEndSec));
 
-  const abortRef = useRef(false);
-  const previewHostRef = useRef<HTMLDivElement>(null);
-
-  const exportStart = rangeMode === 'workarea' && hasWorkArea ? sequence.inPoint! : 0;
-  const exportEnd = rangeMode === 'workarea' && hasWorkArea ? sequence.outPoint! : totalDuration;
+  const exportStart =
+    rangeMode === 'workarea' && hasWorkArea
+      ? sequence.inPoint!
+      : rangeMode === 'custom'
+      ? clampedCustomStart
+      : 0;
+  const exportEnd =
+    rangeMode === 'workarea' && hasWorkArea
+      ? sequence.outPoint!
+      : rangeMode === 'custom'
+      ? clampedCustomEnd
+      : totalDuration;
   const exportDuration = Math.max(0.5, exportEnd - exportStart);
 
   const getExportDims = () => {
@@ -104,12 +136,91 @@ export function ExportModal({
   const highBitrate = computeExportBitrate(dims.w, dims.h, fps, 'high');
   const balancedBitrate = computeExportBitrate(dims.w, dims.h, fps, 'balanced');
   const selectedBitrate = computeExportBitrate(dims.w, dims.h, fps, bitrateProfile);
+  const estimatedBytes = Math.round(((selectedBitrate + (includeAudio ? 192_000 : 0)) / 8) * exportDuration);
+  const expectedTotalFrames = Math.max(1, Math.round(exportDuration * fps));
+  const isLongForm = exportDuration > 180 || estimatedBytes >= 256 * 1024 * 1024;
+
+  // Automatically enable Direct-to-Disk Streaming for multi-minute / multi-GB renders when browser supports it
+  const [streamToDisk, setStreamToDisk] = useState<boolean>(() => supportsDiskStreaming && isLongForm);
+  const userToggledDiskRef = useRef(false);
+
+  useEffect(() => {
+    if (!userToggledDiskRef.current && supportsDiskStreaming) {
+      setStreamToDisk(isLongForm);
+    }
+  }, [isLongForm, supportsDiskStreaming]);
+
+  const [status, setStatus] = useState<'idle' | 'rendering' | 'done' | 'error'>('idle');
+  const [progress, setProgress] = useState(0);
+  const [renderMeta, setRenderMeta] = useState<{
+    backend: string;
+    frame: number;
+    totalFrames: number;
+    codecLabel: string;
+    phase: string;
+    fps: number;
+    elapsedSec: number;
+    etaSec: number | null;
+    bytesWritten: number;
+    savedToDisk: boolean;
+    savedFileName: string | null;
+  }>({
+    backend: 'WebGPU',
+    frame: 0,
+    totalFrames: expectedTotalFrames,
+    codecLabel: 'H.264 MP4',
+    phase: 'Encoding MP4',
+    fps: 0,
+    elapsedSec: 0,
+    etaSec: null,
+    bytesWritten: 0,
+    savedToDisk: false,
+    savedFileName: null,
+  });
+  const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
+  const [downloadExt, setDownloadExt] = useState<'mp4' | 'webm'>('mp4');
+  const [fileSizeLabel, setFileSizeLabel] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const abortRef = useRef(false);
+  const previewHostRef = useRef<HTMLDivElement>(null);
+
+  const safeBaseName = fileName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'ProjectOne';
 
   const handleStartExport = async () => {
+    setErrorMsg(null);
+
+    // Must invoke File System Access save picker synchronously inside click gesture before any async GPU work!
+    let writableStream: ExportWritableFileStream | null = null;
+    let pickedFileName: string | null = null;
+
+    if (streamToDisk && supportsDiskStreaming) {
+      try {
+        const picker = (window as unknown as { showSaveFilePicker: ShowSaveFilePickerFn }).showSaveFilePicker;
+        const handle = await picker({
+          suggestedName: `${safeBaseName}.mp4`,
+          types: [
+            {
+              description: 'MPEG-4 Master Video',
+              accept: { 'video/mp4': ['.mp4'] },
+            },
+          ],
+        });
+        pickedFileName = handle.name || `${safeBaseName}.mp4`;
+        writableStream = await handle.createWritable();
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return; // User cancelled save dialog cleanly
+        }
+        // Fallback to chunked memory stream if picker is restricted in sandboxed context
+        writableStream = null;
+        pickedFileName = null;
+      }
+    }
+
     setStatus('rendering');
     setProgress(0);
-    setErrorMsg(null);
-    setFileSizeMb(null);
+    setFileSizeLabel(null);
     if (downloadUrl) {
       URL.revokeObjectURL(downloadUrl);
       setDownloadUrl(null);
@@ -144,16 +255,23 @@ export function ExportModal({
           ? 'WebGL2 GPU'
           : 'Canvas 2D';
 
-      const durationToRender = Math.min(exportDuration, 180);
+      // Unlimited export duration — supports full 45–60+ minute 4K 60fps feature masters!
+      const durationToRender = exportDuration;
       const renderEnd = exportStart + durationToRender;
-      const expectedTotalFrames = Math.max(1, Math.round(durationToRender * fps));
+      const totalFramesTarget = Math.max(1, Math.round(durationToRender * fps));
 
       setRenderMeta({
         backend: backendLabel,
         frame: 0,
-        totalFrames: expectedTotalFrames,
+        totalFrames: totalFramesTarget,
         codecLabel: 'H.264 / AAC MP4',
-        phase: 'Preparing',
+        phase: writableStream ? 'Streaming MP4 to Disk' : 'Preparing',
+        fps: 0,
+        elapsedSec: 0,
+        etaSec: null,
+        bytesWritten: 0,
+        savedToDisk: Boolean(writableStream),
+        savedFileName: pickedFileName,
       });
 
       const result = await exportTimelineToVideo({
@@ -168,14 +286,19 @@ export function ExportModal({
         endTime: renderEnd,
         includeAudio,
         canvas,
+        writableStream,
         shouldAbort: () => abortRef.current,
-        onProgress: (frame, totalFrames, phase) => {
-          setProgress(Math.min(100, Math.round((frame / Math.max(1, totalFrames)) * 100)));
+        onProgress: (info) => {
+          setProgress(Math.min(100, Math.round((info.frame / Math.max(1, info.totalFrames)) * 100)));
           setRenderMeta((m) => ({
             ...m,
-            frame,
-            totalFrames,
-            phase,
+            frame: info.frame,
+            totalFrames: info.totalFrames,
+            phase: info.phase,
+            fps: info.fps,
+            elapsedSec: info.elapsedSec,
+            etaSec: info.etaSec,
+            bytesWritten: info.bytesWritten,
           }));
         },
       });
@@ -190,18 +313,29 @@ export function ExportModal({
         return;
       }
 
-      const url = URL.createObjectURL(result.blob);
-      setDownloadUrl(url);
       setDownloadExt(result.ext);
-      setFileSizeMb(`${(result.blob.size / (1024 * 1024)).toFixed(2)} MB`);
-      setRenderMeta((m) => ({ ...m, codecLabel: result.codecLabel }));
-      setStatus('done');
+      setFileSizeLabel(formatBytes(result.sizeBytes));
+      setRenderMeta((m) => ({
+        ...m,
+        codecLabel: result.codecLabel,
+        fps: result.avgFps,
+        elapsedSec: result.elapsedSec,
+        etaSec: 0,
+        bytesWritten: result.sizeBytes,
+        savedToDisk: result.savedToDisk,
+        savedFileName: pickedFileName,
+      }));
 
-      const safeBaseName = fileName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'ProjectOne';
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${safeBaseName}.${result.ext}`;
-      a.click();
+      if (result.blob && !result.savedToDisk) {
+        const url = URL.createObjectURL(result.blob);
+        setDownloadUrl(url);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${safeBaseName}.${result.ext}`;
+        a.click();
+      }
+
+      setStatus('done');
     } catch (err) {
       compositor?.dispose();
       if (abortRef.current) {
@@ -229,8 +363,13 @@ export function ExportModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const safeBaseName = fileName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'ProjectOne';
   const resolutionOptions = buildExportResolutionOptions(sequence.width || 3840, sequence.height || 2160);
+  const storageModeNote =
+    streamToDisk && supportsDiskStreaming
+      ? 'Direct-to-Disk Stream (~32 MB RAM)'
+      : exportDuration > 120 || estimatedBytes > 128 * 1024 * 1024
+      ? 'Chunked Stream (Paged Memory)'
+      : 'FastStart In-Memory';
 
   return (
     <div className="modal-backdrop" onClick={handleClose}>
@@ -239,7 +378,7 @@ export function ExportModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="export-modal-title"
-        style={{ width: 500 }}
+        style={{ width: 520 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div
@@ -281,7 +420,7 @@ export function ExportModal({
             <span className="prop-label">File Name</span>
             <input
               className="studio-num-input"
-              style={{ width: 240 }}
+              style={{ width: 252 }}
               value={fileName}
               disabled={status === 'rendering'}
               onChange={(e) => setFileName(e.target.value)}
@@ -290,7 +429,7 @@ export function ExportModal({
 
           <div className="prop-row">
             <span className="prop-label">Resolution</span>
-            <div style={{ width: 240 }}>
+            <div style={{ width: 252 }}>
               <StudioSelect
                 ariaLabel="Export resolution"
                 value={resPreset}
@@ -313,7 +452,7 @@ export function ExportModal({
           {resPreset === 'custom' && (
             <div className="prop-row">
               <span className="prop-label">Custom Size</span>
-              <div style={{ width: 240, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div style={{ width: 252, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <input
                   type="number"
                   aria-label="Custom export width"
@@ -347,7 +486,7 @@ export function ExportModal({
 
           <div className="prop-row">
             <span className="prop-label">Frame Rate</span>
-            <div style={{ width: 240 }}>
+            <div style={{ width: 252 }}>
               <StudioSelect
                 ariaLabel="Export frame rate"
                 value={String(fps)}
@@ -360,7 +499,7 @@ export function ExportModal({
 
           <div className="prop-row">
             <span className="prop-label">Bitrate Quality</span>
-            <div style={{ width: 240 }}>
+            <div style={{ width: 252 }}>
               <StudioSelect
                 ariaLabel="Bitrate quality"
                 value={bitrateProfile}
@@ -375,19 +514,53 @@ export function ExportModal({
             </div>
           </div>
 
-          {hasWorkArea && (
+          <div className="prop-row">
+            <span className="prop-label">Range</span>
+            <div style={{ width: 252 }}>
+              <StudioSelect
+                ariaLabel="Export range"
+                value={rangeMode}
+                disabled={status === 'rendering'}
+                options={[
+                  ...(hasWorkArea ? [{ value: 'workarea', label: 'Work Area (In → Out)' }] : []),
+                  { value: 'full', label: 'Entire Sequence' },
+                  { value: 'custom', label: 'Custom Range (Start → End)' },
+                ]}
+                onChange={(val) => setRangeMode(val as 'full' | 'workarea' | 'custom')}
+              />
+            </div>
+          </div>
+
+          {rangeMode === 'custom' && (
             <div className="prop-row">
-              <span className="prop-label">Range</span>
-              <div style={{ width: 240 }}>
-                <StudioSelect
-                  ariaLabel="Export range"
-                  value={rangeMode}
+              <span className="prop-label">Start / End (s)</span>
+              <div style={{ width: 252, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input
+                  type="number"
+                  aria-label="Export start seconds"
+                  className="studio-num-input"
+                  style={{ width: '100%' }}
+                  min={0}
+                  max={Math.max(0, totalDuration - 0.5)}
+                  step={1}
                   disabled={status === 'rendering'}
-                  options={[
-                    { value: 'workarea', label: 'Work Area (In → Out)' },
-                    { value: 'full', label: 'Entire Sequence' },
-                  ]}
-                  onChange={(val) => setRangeMode(val as 'full' | 'workarea')}
+                  value={customStartSec}
+                  onChange={(e) => setCustomStartSec(Math.max(0, Number(e.target.value) || 0))}
+                />
+                <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>→</span>
+                <input
+                  type="number"
+                  aria-label="Export end seconds"
+                  className="studio-num-input"
+                  style={{ width: '100%' }}
+                  min={0.5}
+                  max={totalDuration}
+                  step={1}
+                  disabled={status === 'rendering'}
+                  value={customEndSec}
+                  onChange={(e) =>
+                    setCustomEndSec(Math.min(totalDuration, Math.max(0.5, Number(e.target.value) || totalDuration)))
+                  }
                 />
               </div>
             </div>
@@ -407,6 +580,29 @@ export function ExportModal({
             </button>
           </div>
 
+          {supportsDiskStreaming && (
+            <div className="prop-row">
+              <span className="prop-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <HardDrive size={12} color={streamToDisk ? '#f26353' : '#888888'} />
+                Stream Direct to Disk
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Stream direct to disk"
+                aria-checked={streamToDisk}
+                className={`toggle-switch ${streamToDisk ? 'on' : ''}`}
+                disabled={status === 'rendering'}
+                onClick={() => {
+                  userToggledDiskRef.current = true;
+                  setStreamToDisk((v) => !v);
+                }}
+              >
+                <span className="toggle-knob" />
+              </button>
+            </div>
+          )}
+
           <div
             style={{
               background: '#111111',
@@ -414,26 +610,59 @@ export function ExportModal({
               borderRadius: 8,
               padding: '9px 12px',
               display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
+              flexDirection: 'column',
+              gap: 5,
               fontSize: 11,
               color: 'var(--text-secondary)',
               fontVariantNumeric: 'tabular-nums',
             }}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <Cpu size={12} color="#f26353" />
-              {dims.w} × {dims.h} · {fps} fps
-            </span>
-            <span>Duration: {formatTimecode(exportDuration, sequence.fps)}</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Cpu size={12} color="#f26353" />
+                {dims.w} × {dims.h} · {fps} fps · {expectedTotalFrames.toLocaleString()}f
+              </span>
+              <span>Duration: {formatTimecode(exportDuration, sequence.fps)}</span>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                color: 'var(--text-muted)',
+                fontSize: 10.5,
+              }}
+            >
+              <span>{storageModeNote}</span>
+              <span>Est. Size: ~{formatBytes(estimatedBytes)}</span>
+            </div>
           </div>
+
+          {isLongForm && !streamToDisk && (
+            <div
+              style={{
+                padding: '7px 10px',
+                borderRadius: 7,
+                background: 'rgba(245, 158, 11, 0.1)',
+                border: '1px solid rgba(245, 158, 11, 0.3)',
+                color: '#fcd34d',
+                fontSize: 10.5,
+                lineHeight: 1.4,
+              }}
+            >
+              {supportsDiskStreaming
+                ? 'Tip: Enable "Stream Direct to Disk" above for 45–60 min 4K masters to maintain constant ~32 MB RAM.'
+                : 'Long-form chunked streaming enabled. For multi-GB 4K60 renders, use Chrome/Edge desktop with File System Access for zero-RAM disk streaming.'}
+            </div>
+          )}
 
           {status === 'rendering' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#e5e5e5' }}>
                   <Loader2 size={13} className="animate-spin" />
-                  {renderMeta.backend} · {renderMeta.phase} · {renderMeta.frame}/{renderMeta.totalFrames}
+                  {renderMeta.backend} · {renderMeta.phase} · {renderMeta.frame.toLocaleString()}/
+                  {renderMeta.totalFrames.toLocaleString()}
                 </span>
                 <span style={{ fontVariantNumeric: 'tabular-nums' }}>{progress}%</span>
               </div>
@@ -447,6 +676,23 @@ export function ExportModal({
                   }}
                 />
               </div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  fontSize: 10.5,
+                  color: 'var(--text-muted)',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                <span>
+                  {renderMeta.fps > 0.1 ? `${renderMeta.fps.toFixed(1)} fps` : 'Warming up…'}
+                  {renderMeta.bytesWritten > 0 ? ` · ${formatBytes(renderMeta.bytesWritten)}` : ''}
+                </span>
+                <span>
+                  Elapsed {formatClock(renderMeta.elapsedSec)} · ETA {formatClock(renderMeta.etaSec)}
+                </span>
+              </div>
             </div>
           )}
 
@@ -456,6 +702,7 @@ export function ExportModal({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
+                gap: 8,
                 padding: '9px 12px',
                 borderRadius: 8,
                 background: 'rgba(68, 181, 109, 0.14)',
@@ -465,16 +712,30 @@ export function ExportModal({
               }}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <CheckCircle2 size={14} /> {renderMeta.codecLabel} · {renderMeta.totalFrames}f ({fileSizeMb || 'Ready'})
+                <CheckCircle2 size={14} />
+                {renderMeta.codecLabel} · {renderMeta.totalFrames.toLocaleString()}f ({fileSizeLabel || 'Ready'})
+                {renderMeta.fps > 0.1 ? ` · ${renderMeta.fps.toFixed(1)} fps` : ''}
               </span>
-              {downloadUrl && (
-                <a
-                  href={downloadUrl}
-                  download={`${safeBaseName}.${downloadExt}`}
-                  style={{ color: '#ffffff', display: 'inline-flex', alignItems: 'center', gap: 4, textDecoration: 'underline' }}
-                >
-                  <Download size={12} /> Save again
-                </a>
+              {renderMeta.savedToDisk ? (
+                <span style={{ color: '#dcfce7', fontSize: 11 }}>
+                  Saved to {renderMeta.savedFileName || 'disk'}
+                </span>
+              ) : (
+                downloadUrl && (
+                  <a
+                    href={downloadUrl}
+                    download={`${safeBaseName}.${downloadExt}`}
+                    style={{
+                      color: '#ffffff',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    <Download size={12} /> Save again
+                  </a>
+                )
               )}
             </div>
           )}
@@ -519,7 +780,13 @@ export function ExportModal({
             onClick={handleStartExport}
           >
             <Download size={13} />
-            <span>{status === 'done' ? 'Export Again' : 'Render & Export'}</span>
+            <span>
+              {status === 'done'
+                ? 'Export Again'
+                : streamToDisk && supportsDiskStreaming
+                ? 'Choose File & Stream Export'
+                : 'Render & Export'}
+            </span>
           </button>
         </div>
       </div>

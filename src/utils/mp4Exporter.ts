@@ -1,10 +1,28 @@
-import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
-import type { MediaItem, Sequence } from '../types/editor';
+import { Muxer, ArrayBufferTarget, StreamTarget } from 'mp4-muxer';
+import type { MediaItem, Sequence, TimelineClip } from '../types/editor';
 import { HybridCompositor } from '../engine/webgpuCompositor';
 import { audioEngine } from './audioEngine';
 import { mediaCache } from './mediaLoader';
 import { clampEvenDimension } from '../data/resolutionPresets';
 import { clamp } from './timecode';
+
+export interface ExportWritableFileStream {
+  write: (data: { type: 'write'; data: Uint8Array<ArrayBuffer>; position: number }) => Promise<void>;
+  close: () => Promise<void>;
+  abort?: (reason?: unknown) => Promise<void>;
+}
+
+export interface ExportProgressInfo {
+  frame: number;
+  totalFrames: number;
+  phase: string;
+  fps: number;
+  elapsedSec: number;
+  etaSec: number | null;
+  bytesWritten: number;
+}
+
+export type ExportStorageMode = 'disk-stream' | 'chunked-memory' | 'faststart-memory' | 'webm-fallback';
 
 export interface Mp4ExportOptions {
   compositor: HybridCompositor;
@@ -18,15 +36,21 @@ export interface Mp4ExportOptions {
   endTime: number;
   includeAudio: boolean;
   canvas: HTMLCanvasElement;
+  writableStream?: ExportWritableFileStream | null;
   shouldAbort: () => boolean;
-  onProgress: (frame: number, totalFrames: number, phase: string) => void;
+  onProgress: (info: ExportProgressInfo) => void;
 }
 
 export interface Mp4ExportResult {
-  blob: Blob;
+  blob?: Blob;
+  savedToDisk: boolean;
+  sizeBytes: number;
   ext: 'mp4' | 'webm';
   mimeType: string;
   codecLabel: string;
+  storageMode: ExportStorageMode;
+  elapsedSec: number;
+  avgFps: number;
 }
 
 interface SelectedVideoEncoderConfig {
@@ -38,6 +62,70 @@ interface SelectedVideoEncoderConfig {
 interface SelectedAudioEncoderConfig {
   config: AudioEncoderConfig;
   sampleRate: number;
+}
+
+/**
+ * Paged in-memory random-access writer for StreamTarget when exporting long timelines
+ * without File System Access API. Avoids giant single contiguous ArrayBuffer reallocations
+ * while supporting mp4-muxer's final mdat header patch at position ~28.
+ */
+class ChunkedBlobWriter {
+  private readonly pageSize: number;
+  private pages: Uint8Array<ArrayBuffer>[] = [];
+  public totalSize = 0;
+
+  constructor(pageSize = 8 * 1024 * 1024) {
+    this.pageSize = pageSize;
+  }
+
+  write(data: Uint8Array, position: number) {
+    let srcOffset = 0;
+    let remaining = data.byteLength;
+    let pos = position;
+
+    while (remaining > 0) {
+      const pageIndex = Math.floor(pos / this.pageSize);
+      const pageOffset = pos % this.pageSize;
+      while (this.pages.length <= pageIndex) {
+        this.pages.push(new Uint8Array(this.pageSize));
+      }
+      const copyLen = Math.min(remaining, this.pageSize - pageOffset);
+      this.pages[pageIndex].set(data.subarray(srcOffset, srcOffset + copyLen), pageOffset);
+      srcOffset += copyLen;
+      remaining -= copyLen;
+      pos += copyLen;
+    }
+
+    if (position + data.byteLength > this.totalSize) {
+      this.totalSize = position + data.byteLength;
+    }
+  }
+
+  toBlob(mimeType: string): Blob {
+    if (this.totalSize === 0 || this.pages.length === 0) {
+      return new Blob([], { type: mimeType });
+    }
+    const parts: BlobPart[] = [];
+    let left = this.totalSize;
+    for (let i = 0; i < this.pages.length && left > 0; i++) {
+      const page = this.pages[i];
+      if (left >= page.byteLength) {
+        parts.push(page);
+        left -= page.byteLength;
+      } else {
+        parts.push(page.subarray(0, left));
+        left = 0;
+      }
+    }
+    const blob = new Blob(parts, { type: mimeType });
+    this.pages = [];
+    return blob;
+  }
+
+  clear() {
+    this.pages = [];
+    this.totalSize = 0;
+  }
 }
 
 async function selectVideoEncoderConfig(
@@ -193,14 +281,6 @@ function waitVideoSeeked(video: HTMLVideoElement, timeoutMs = 4000): Promise<voi
   });
 }
 
-interface IsolatedExportVideoPool {
-  videos: Map<string, HTMLVideoElement>;
-  host: HTMLDivElement | null;
-  activeClipByMedia: Map<string, string>;
-  lastWokenAt: Map<string, number>;
-  dispose: () => void;
-}
-
 async function primeVideoDecoderSink(video: HTMLVideoElement): Promise<void> {
   video.muted = true;
   video.playsInline = true;
@@ -215,169 +295,305 @@ async function primeVideoDecoderSink(video: HTMLVideoElement): Promise<void> {
 }
 
 /**
- * Builds isolated DOM-attached <video> elements purely for export so PreviewPanel
- * playhead renders/notify() listeners can never race or reset video.currentTime,
- * and Chrome never throttles detached background video elements.
+ * Sliding-window LRU isolated DOM-mounted <video> decoder pool for export.
+ * - Isolates export seeks from PreviewPanel playback listeners.
+ * - Lazily spawns & pre-warms decoders only for clips active or entering [seqTime, seqTime + 8s].
+ * - Evicts finished decoders beyond `maxPoolSize` so 45–60 min timelines with 50–150 unique 4K
+ *   source files never exhaust Chrome's hardware VideoToolbox decoder limit (~12–16 active decoders).
  */
-async function prepareIsolatedExportVideos(
-  sequence: Sequence,
-  startTime: number,
-  endTime: number,
-  mediaMap: Map<string, MediaItem>
-): Promise<IsolatedExportVideoPool> {
-  const firstTargets = new Map<string, { item: MediaItem; initialTime: number }>();
-  for (const clip of sequence.clips) {
-    if (clip.disabled || clip.type !== 'video' || !clip.mediaId) continue;
-    const clipEnd = clip.startTime + clip.duration;
-    if (clipEnd < startTime || clip.startTime > endTime) continue;
-    const media = mediaMap.get(clip.mediaId);
-    if (!media || media.isDemoStillVideo || !media.url) continue;
+class SlidingExportVideoPool {
+  private readonly maxPoolSize: number;
+  private readonly lookaheadSec: number;
+  private readonly sortedVideoClips: TimelineClip[];
+  private readonly mediaMap: Map<string, MediaItem>;
+  private readonly videos = new Map<string, HTMLVideoElement>();
+  private readonly loadingPromises = new Map<string, Promise<HTMLVideoElement | null>>();
+  private readonly lastUsedAt = new Map<string, number>();
+  private readonly activeClipByMedia = new Map<string, string>();
+  private readonly lastWokenAt = new Map<string, number>();
+  private host: HTMLDivElement | null = null;
+  private clipCursor = 0;
+  private disposed = false;
 
-    if (!firstTargets.has(media.id)) {
-      const speed = clip.audio?.speed ?? 1;
-      const offsetAtStart = Math.max(0, startTime - clip.startTime) * speed;
-      const initialTime = clamp(clip.trimStart + offsetAtStart, 0, Math.max(0.1, media.duration));
-      firstTargets.set(media.id, { item: media, initialTime });
+  constructor(
+    sequence: Sequence,
+    startTime: number,
+    endTime: number,
+    mediaMap: Map<string, MediaItem>,
+    maxPoolSize = 5,
+    lookaheadSec = 8
+  ) {
+    this.mediaMap = mediaMap;
+    this.maxPoolSize = maxPoolSize;
+    this.lookaheadSec = lookaheadSec;
+
+    const visibleTrackIds = new Set(sequence.tracks.filter((t) => !t.hidden).map((t) => t.id));
+    this.sortedVideoClips = sequence.clips
+      .filter((clip) => {
+        if (clip.disabled || clip.type !== 'video' || !clip.mediaId) return false;
+        if (!visibleTrackIds.has(clip.trackId)) return false;
+        const clipEnd = clip.startTime + clip.duration;
+        if (clipEnd < startTime || clip.startTime > endTime) return false;
+        const media = mediaMap.get(clip.mediaId);
+        return Boolean(media && !media.isDemoStillVideo && media.url);
+      })
+      .sort((a, b) => a.startTime - b.startTime);
+
+    if (typeof document !== 'undefined' && document.body && this.sortedVideoClips.length > 0) {
+      this.host = document.createElement('div');
+      this.host.setAttribute('aria-hidden', 'true');
+      this.host.style.cssText =
+        'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;overflow:hidden;';
+      document.body.appendChild(this.host);
     }
   }
 
-  const videos = new Map<string, HTMLVideoElement>();
-  let host: HTMLDivElement | null = null;
-  if (typeof document !== 'undefined' && document.body && firstTargets.size > 0) {
-    host = document.createElement('div');
-    host.setAttribute('aria-hidden', 'true');
-    host.style.cssText =
-      'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;overflow:hidden;';
-    document.body.appendChild(host);
+  private getWindowClips(seqTime: number): { active: TimelineClip[]; upcoming: TimelineClip[] } {
+    // Advance monotonic cursor past clips completely finished before seqTime
+    while (
+      this.clipCursor < this.sortedVideoClips.length &&
+      this.sortedVideoClips[this.clipCursor].startTime + this.sortedVideoClips[this.clipCursor].duration <
+        seqTime - 0.05
+    ) {
+      this.clipCursor++;
+    }
+
+    const active: TimelineClip[] = [];
+    const upcoming: TimelineClip[] = [];
+    const lookaheadEnd = seqTime + this.lookaheadSec;
+
+    for (let i = this.clipCursor; i < this.sortedVideoClips.length; i++) {
+      const clip = this.sortedVideoClips[i];
+      if (clip.startTime > lookaheadEnd) break;
+      const clipEnd = clip.startTime + clip.duration;
+      if (seqTime >= clip.startTime && seqTime <= clipEnd) {
+        active.push(clip);
+      } else if (clip.startTime > seqTime && clip.startTime <= lookaheadEnd) {
+        upcoming.push(clip);
+      }
+    }
+
+    return { active, upcoming };
   }
 
-  await Promise.all(
-    Array.from(firstTargets.values()).map(async ({ item, initialTime }) => {
+  private async acquireVideo(media: MediaItem, initialTargetSec: number): Promise<HTMLVideoElement | null> {
+    if (this.disposed) return null;
+    const existing = this.videos.get(media.id);
+    if (existing) {
+      this.lastUsedAt.set(media.id, performance.now());
+      return existing;
+    }
+
+    const inFlight = this.loadingPromises.get(media.id);
+    if (inFlight) return inFlight;
+
+    const promise = (async (): Promise<HTMLVideoElement | null> => {
+      if (this.disposed) return null;
       const v = document.createElement('video');
-      if (!item.url.startsWith('blob:')) {
+      if (!media.url.startsWith('blob:')) {
         v.crossOrigin = 'anonymous';
       }
       v.preload = 'auto';
       v.playsInline = true;
       v.muted = true;
-      if (host) {
+      if (this.host) {
         v.style.cssText = 'width:2px;height:2px;display:block;';
-        host.appendChild(v);
+        this.host.appendChild(v);
       }
-      v.src = item.url;
-      videos.set(item.id, v);
+      v.src = media.url;
+      this.videos.set(media.id, v);
+      this.lastUsedAt.set(media.id, performance.now());
+      mediaCache.setExportVideoOverrides(this.videos);
 
       await waitVideoReadyState(v, 8000);
+      if (this.disposed) return null;
       await primeVideoDecoderSink(v);
+      if (this.disposed) return null;
 
-      const safeTarget = getSafeVideoTarget(v, initialTime);
+      const safeTarget = getSafeVideoTarget(v, initialTargetSec);
       if (Math.abs(v.currentTime - safeTarget) > 0.004 || v.seeking) {
         if (!v.seeking) {
           try {
             v.currentTime = safeTarget;
           } catch {
-            return;
+            // ignore
           }
         }
         await waitVideoSeeked(v, 4000);
       }
-    })
-  );
+      this.lastWokenAt.set(media.id, performance.now());
+      return v;
+    })().finally(() => {
+      this.loadingPromises.delete(media.id);
+    });
 
-  mediaCache.setExportVideoOverrides(videos);
+    this.loadingPromises.set(media.id, promise);
+    return promise;
+  }
 
-  return {
-    videos,
-    host,
-    activeClipByMedia: new Map<string, string>(),
-    lastWokenAt: new Map<string, number>(),
-    dispose: () => {
-      mediaCache.setExportVideoOverrides(null);
-      videos.forEach((v) => {
+  private evictIfNeeded(protectedIds: Set<string>) {
+    const cap = Math.max(this.maxPoolSize, protectedIds.size);
+    if (this.videos.size <= cap) return;
+
+    const candidates = Array.from(this.videos.keys())
+      .filter((id) => !protectedIds.has(id) && !this.loadingPromises.has(id))
+      .sort((a, b) => (this.lastUsedAt.get(a) ?? 0) - (this.lastUsedAt.get(b) ?? 0));
+
+    let changed = false;
+    while (this.videos.size > cap && candidates.length > 0) {
+      const evictId = candidates.shift()!;
+      const v = this.videos.get(evictId);
+      if (v) {
         try {
           v.pause();
           v.removeAttribute('src');
           v.load();
+          v.remove();
         } catch {
           // ignore
         }
-      });
-      videos.clear();
-      if (host && host.parentNode) {
-        host.parentNode.removeChild(host);
       }
-    },
-  };
-}
+      this.videos.delete(evictId);
+      this.lastUsedAt.delete(evictId);
+      this.activeClipByMedia.delete(evictId);
+      this.lastWokenAt.delete(evictId);
+      changed = true;
+    }
 
-/** Seeks every active export video clip precisely to its seqTime frame and wakes idle decoders on clip entry. */
-async function syncAndWaitActiveVideos(
-  sequence: Sequence,
-  seqTime: number,
-  mediaMap: Map<string, MediaItem>,
-  pool: IsolatedExportVideoPool
-): Promise<void> {
-  const visibleTrackIds = new Set(sequence.tracks.filter((t) => !t.hidden).map((t) => t.id));
-  const activeVideoTasks: Promise<void>[] = [];
-
-  for (const clip of sequence.clips) {
-    if (clip.disabled || clip.type !== 'video' || !clip.mediaId) continue;
-    if (!visibleTrackIds.has(clip.trackId)) continue;
-    if (seqTime < clip.startTime || seqTime > clip.startTime + clip.duration) continue;
-
-    const media = mediaMap.get(clip.mediaId);
-    if (!media || media.isDemoStillVideo) continue;
-
-    const v = pool.videos.get(media.id) ?? mediaCache.get(media, true)?.videoEl;
-    if (!v) continue;
-
-    const speed = clip.audio?.speed ?? 1;
-    const localTime = (seqTime - clip.startTime) * speed;
-    const sourceTime = clamp(localTime + clip.trimStart, 0, Math.max(0.1, media.duration));
-
-    activeVideoTasks.push(
-      (async () => {
-        if (v.readyState < 2) {
-          await waitVideoReadyState(v, 5000);
-        }
-
-        // Re-wake hardware VideoToolbox decoder cleanly on new clip entry or after >12s idle (4K multi-clip exports)
-        const prevClipId = pool.activeClipByMedia.get(media.id);
-        const now = performance.now();
-        const lastWoke = pool.lastWokenAt.get(media.id) ?? 0;
-        if (prevClipId !== clip.id || now - lastWoke > 12_000) {
-          pool.activeClipByMedia.set(media.id, clip.id);
-          await primeVideoDecoderSink(v);
-        }
-        pool.lastWokenAt.set(media.id, now);
-
-        if (!v.paused) v.pause();
-
-        const safeTarget = getSafeVideoTarget(v, sourceTime);
-        if (v.seeking) {
-          await waitVideoSeeked(v, 4000);
-        }
-
-        if (Math.abs(v.currentTime - safeTarget) > 0.004) {
-          try {
-            v.currentTime = safeTarget;
-          } catch {
-            return;
-          }
-          await waitVideoSeeked(v, 4000);
-        }
-      })()
-    );
+    if (changed) {
+      mediaCache.setExportVideoOverrides(this.videos);
+    }
   }
 
-  if (activeVideoTasks.length > 0) {
-    await Promise.all(activeVideoTasks);
+  /** Pre-warms videos at the starting sequence timestamp before frame 0 renders. */
+  async primeInitial(startTime: number): Promise<void> {
+    const { active, upcoming } = this.getWindowClips(startTime);
+    const initialList = [...active, ...upcoming.slice(0, 2)];
+    const seen = new Set<string>();
+    const tasks: Promise<unknown>[] = [];
+
+    for (const clip of initialList) {
+      if (!clip.mediaId || seen.has(clip.mediaId)) continue;
+      if (seen.size >= this.maxPoolSize) break;
+      const media = this.mediaMap.get(clip.mediaId);
+      if (!media) continue;
+      seen.add(media.id);
+      const speed = clip.audio?.speed ?? 1;
+      const offsetAtStart = Math.max(0, startTime - clip.startTime) * speed;
+      const initialTarget = clamp(clip.trimStart + offsetAtStart, 0, Math.max(0.1, media.duration));
+      tasks.push(this.acquireVideo(media, initialTarget));
+    }
+
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
+    mediaCache.setExportVideoOverrides(this.videos);
+  }
+
+  /** Seeks every active clip precisely to seqTime, pre-warms upcoming clips, and evicts idle decoders. */
+  async syncAndWait(seqTime: number): Promise<void> {
+    const { active, upcoming } = this.getWindowClips(seqTime);
+    const protectedIds = new Set<string>();
+    active.forEach((c) => c.mediaId && protectedIds.add(c.mediaId));
+    upcoming.forEach((c) => c.mediaId && protectedIds.add(c.mediaId));
+
+    // Fire-and-forget pre-warm for upcoming clips entering within lookaheadSec
+    for (const up of upcoming) {
+      if (!up.mediaId) continue;
+      if (this.videos.has(up.mediaId) || this.loadingPromises.has(up.mediaId)) continue;
+      if (this.videos.size + this.loadingPromises.size >= Math.max(this.maxPoolSize, protectedIds.size)) {
+        break;
+      }
+      const media = this.mediaMap.get(up.mediaId);
+      if (media) {
+        void this.acquireVideo(media, clamp(up.trimStart, 0, Math.max(0.1, media.duration)));
+      }
+    }
+
+    // Wait for every currently active video clip to be ready, woken, and accurately seeked
+    const activeTasks = active.map(async (clip) => {
+      if (!clip.mediaId) return;
+      const media = this.mediaMap.get(clip.mediaId);
+      if (!media) return;
+
+      const speed = clip.audio?.speed ?? 1;
+      const localTime = (seqTime - clip.startTime) * speed;
+      const sourceTime = clamp(localTime + clip.trimStart, 0, Math.max(0.1, media.duration));
+
+      const v = await this.acquireVideo(media, sourceTime);
+      if (!v || this.disposed) return;
+
+      if (v.readyState < 2) {
+        await waitVideoReadyState(v, 5000);
+      }
+
+      // Re-wake hardware VideoToolbox decoder cleanly on clip entry or after >12s idle
+      const prevClipId = this.activeClipByMedia.get(media.id);
+      const now = performance.now();
+      const lastWoke = this.lastWokenAt.get(media.id) ?? 0;
+      if (prevClipId !== clip.id || now - lastWoke > 12_000) {
+        this.activeClipByMedia.set(media.id, clip.id);
+        await primeVideoDecoderSink(v);
+      }
+      this.lastWokenAt.set(media.id, now);
+      this.lastUsedAt.set(media.id, now);
+
+      if (!v.paused) v.pause();
+
+      const safeTarget = getSafeVideoTarget(v, sourceTime);
+      if (v.seeking) {
+        await waitVideoSeeked(v, 4000);
+      }
+
+      if (Math.abs(v.currentTime - safeTarget) > 0.004) {
+        try {
+          v.currentTime = safeTarget;
+        } catch {
+          return;
+        }
+        await waitVideoSeeked(v, 4000);
+      }
+    });
+
+    if (activeTasks.length > 0) {
+      await Promise.all(activeTasks);
+    }
+
+    this.evictIfNeeded(protectedIds);
+  }
+
+  dispose() {
+    this.disposed = true;
+    mediaCache.setExportVideoOverrides(null);
+    this.videos.forEach((v) => {
+      try {
+        v.pause();
+        v.removeAttribute('src');
+        v.load();
+        v.remove();
+      } catch {
+        // ignore
+      }
+    });
+    this.videos.clear();
+    this.loadingPromises.clear();
+    this.lastUsedAt.clear();
+    this.activeClipByMedia.clear();
+    this.lastWokenAt.clear();
+    if (this.host && this.host.parentNode) {
+      this.host.parentNode.removeChild(this.host);
+      this.host = null;
+    }
   }
 }
 
 /**
- * Deterministic QuickTime / VLC / Premiere compatible MP4 export powered by WebCodecs + mp4-muxer (fastStart).
- * Pre-warms multi-clip videos, waits for exact frame seeks, and renders offline stereo AAC audio.
+ * Deterministic QuickTime / VLC / Premiere compatible MP4 export powered by WebCodecs + mp4-muxer.
+ * Scales seamlessly from 5-second clips to 1-hour+ 4K 60fps masters via:
+ * - Direct-to-disk streaming (File System Access API) with constant ~32–48 MB memory footprint
+ * - Chunked paged-memory fallback for long exports without FSA
+ * - 30-second interleaved chunked offline audio rendering (~11.5 MB peak PCM RAM)
+ * - Sliding-window LRU isolated hardware video decoder pool (bounded active decoders)
  */
 export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4ExportResult> {
   const {
@@ -390,6 +606,7 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
     endTime,
     includeAudio,
     canvas,
+    writableStream,
     shouldAbort,
     onProgress,
   } = opts;
@@ -403,38 +620,121 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
   const totalFrames = Math.max(1, Math.round(duration * fps));
   const frameDurationUs = Math.round(1_000_000 / fps);
   const keyFrameInterval = Math.max(1, Math.round(fps * 2));
+  const estimatedBytes = Math.round(((bitrate + 192_000) / 8) * duration);
+  const wallStart = performance.now();
+
+  let lastProgressEmit = 0;
+  let bytesWritten = 0;
+  let encodedBytes = 0;
+
+  const emitProgress = (frame: number, phase: string, force = false) => {
+    const now = performance.now();
+    if (!force && now - lastProgressEmit < 90) return;
+    lastProgressEmit = now;
+    const elapsedSec = Math.max(0.001, (now - wallStart) / 1000);
+    const avgFps = frame > 0 ? frame / elapsedSec : 0;
+    const etaSec = frame >= 4 && avgFps > 0.05 ? Math.max(0, (totalFrames - frame) / avgFps) : null;
+    onProgress({
+      frame,
+      totalFrames,
+      phase,
+      fps: avgFps,
+      elapsedSec,
+      etaSec,
+      bytesWritten: Math.max(bytesWritten, encodedBytes),
+    });
+  };
 
   const videoChoice = await selectVideoEncoderConfig(w, h, fps, bitrate);
 
   if (videoChoice && typeof VideoFrame !== 'undefined') {
     mediaCache.pauseAllVideos();
 
-    onProgress(0, totalFrames, 'Preparing Video Clips');
-    const videoPool = await prepareIsolatedExportVideos(sequence, startTime, endTime, mediaMap);
+    emitProgress(0, 'Preparing Video Decoders', true);
+    const videoPool = new SlidingExportVideoPool(sequence, startTime, endTime, mediaMap, 5, 8);
+    await videoPool.primeInitial(startTime);
     if (shouldAbort()) {
       videoPool.dispose();
       throw new Error('Export cancelled');
     }
 
-    let audioBuffer: AudioBuffer | null = null;
+    // Decode unique audio sources once upfront (no giant 1-hour OfflineAudioContext!)
     let audioSelection: SelectedAudioEncoderConfig | null = null;
-    if (includeAudio) {
+    let useAudio = false;
+    if (includeAudio && typeof AudioData !== 'undefined') {
       audioSelection = await selectAudioEncoderConfig();
       if (audioSelection) {
-        onProgress(0, totalFrames, 'Mixing Audio');
-        audioBuffer = await audioEngine.renderOfflineAudioMix(
+        emitProgress(0, 'Decoding Audio Sources', true);
+        const hasAudible = await audioEngine.ensureTimelineAudioDecoded(
           sequence,
           startTime,
           endTime,
-          mediaMap,
-          audioSelection.sampleRate
+          mediaMap
         );
+        useAudio = hasAudible;
       }
     }
 
-    const useAudio = Boolean(audioBuffer && audioSelection && typeof AudioData !== 'undefined');
-    const muxer = new Muxer({
-      target: new ArrayBufferTarget(),
+    if (shouldAbort()) {
+      videoPool.dispose();
+      throw new Error('Export cancelled');
+    }
+
+    // Select optimal MP4 storage strategy based on duration, estimated file size, and disk stream handle
+    const useDiskStream = Boolean(writableStream);
+    const useChunkedMemory = !useDiskStream && (duration > 120 || estimatedBytes > 128 * 1024 * 1024);
+    const storageMode: ExportStorageMode = useDiskStream
+      ? 'disk-stream'
+      : useChunkedMemory
+      ? 'chunked-memory'
+      : 'faststart-memory';
+
+    let writeChain: Promise<void> = Promise.resolve();
+    let pendingDiskWrites = 0;
+    let diskWriteError: Error | null = null;
+    const chunkedWriter = useChunkedMemory ? new ChunkedBlobWriter(8 * 1024 * 1024) : null;
+    const arrayTarget = !useDiskStream && !useChunkedMemory ? new ArrayBufferTarget() : null;
+
+    const muxerTarget: ArrayBufferTarget | StreamTarget = useDiskStream
+      ? new StreamTarget({
+          chunked: true,
+          chunkSize: 16 * 1024 * 1024,
+          onData: (data, position) => {
+            bytesWritten = Math.max(bytesWritten, position + data.byteLength);
+            const copy = new Uint8Array(data.byteLength);
+            copy.set(data);
+            pendingDiskWrites++;
+            writeChain = writeChain
+              .then(() =>
+                writableStream!.write({
+                  type: 'write',
+                  data: copy,
+                  position,
+                })
+              )
+              .catch((err) => {
+                if (!diskWriteError) {
+                  diskWriteError = err instanceof Error ? err : new Error(String(err));
+                }
+              })
+              .finally(() => {
+                pendingDiskWrites = Math.max(0, pendingDiskWrites - 1);
+              });
+          },
+        })
+      : useChunkedMemory
+      ? new StreamTarget({
+          chunked: true,
+          chunkSize: 8 * 1024 * 1024,
+          onData: (data, position) => {
+            chunkedWriter!.write(data, position);
+            bytesWritten = chunkedWriter!.totalSize;
+          },
+        })
+      : arrayTarget!;
+
+    const muxer = new Muxer<ArrayBufferTarget | StreamTarget>({
+      target: muxerTarget,
       video: {
         codec: videoChoice.muxerCodec,
         width: w,
@@ -449,7 +749,7 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
               sampleRate: audioSelection.sampleRate,
             }
           : undefined,
-      fastStart: 'in-memory',
+      fastStart: storageMode === 'faststart-memory' ? 'in-memory' : false,
       firstTimestampBehavior: 'offset',
     });
 
@@ -457,6 +757,7 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
 
     const videoEncoder = new VideoEncoder({
       output: (chunk, meta) => {
+        encodedBytes += chunk.byteLength;
         muxer.addVideoChunk(chunk, meta);
       },
       error: (err) => {
@@ -469,6 +770,7 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
     if (useAudio && audioSelection) {
       audioEncoder = new AudioEncoder({
         output: (chunk, meta) => {
+          encodedBytes += chunk.byteLength;
           muxer.addAudioChunk(chunk, meta);
         },
         error: (err) => {
@@ -478,46 +780,94 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
       audioEncoder.configure(audioSelection.config);
     }
 
-    try {
-      // Encode offline audio mix to AAC frames aligned cleanly from t = 0
-      if (audioEncoder && audioBuffer && audioSelection && typeof AudioData !== 'undefined') {
-        const ch0 = audioBuffer.getChannelData(0);
-        const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
-        const sampleCount = audioBuffer.length;
-        const sr = audioSelection.sampleRate;
-        const chunkFrames = 1024;
+    // Exact 1024-sample-aligned ~30-second sliding audio chunk window (~11.5 MB peak Float32 PCM!)
+    const AAC_FRAME_SAMPLES = 1024;
+    const AUDIO_WINDOW_SAMPLES = 1406 * AAC_FRAME_SAMPLES; // 1,439,744 samples (~29.995s @ 48kHz)
+    const audioSampleRate = audioSelection?.sampleRate ?? 48000;
+    const totalAudioSamples = useAudio ? Math.max(AAC_FRAME_SAMPLES, Math.round(duration * audioSampleRate)) : 0;
+    let audioSampleCursor = 0;
+    let audioEncodedUntilSec = startTime;
 
-        for (let offset = 0; offset < sampleCount; offset += chunkFrames) {
-          if (shouldAbort() || fatalError) break;
-          const count = Math.min(chunkFrames, sampleCount - offset);
-          const planar = new Float32Array(count * 2);
-          planar.set(ch0.subarray(offset, offset + count), 0);
-          planar.set(ch1.subarray(offset, offset + count), count);
+    const encodeNextAudioChunk = async (currentFrame: number) => {
+      if (!audioEncoder || !useAudio || audioSampleCursor >= totalAudioSamples) return;
+      const winStartSample = audioSampleCursor;
+      const winSamples = Math.min(AUDIO_WINDOW_SAMPLES, totalAudioSamples - winStartSample);
+      const winStartSec = startTime + winStartSample / audioSampleRate;
+      const winEndSec = startTime + (winStartSample + winSamples) / audioSampleRate;
 
-          const audioData = new AudioData({
-            format: 'f32-planar',
-            sampleRate: sr,
-            numberOfFrames: count,
-            numberOfChannels: 2,
-            timestamp: Math.round((offset / sr) * 1_000_000),
-            data: planar,
-          });
-          audioEncoder.encode(audioData);
-          audioData.close();
+      const chunkBuf = await audioEngine.renderOfflineAudioMix(
+        sequence,
+        winStartSec,
+        winEndSec,
+        mediaMap,
+        audioSampleRate,
+        true,
+        winSamples
+      );
 
-          if (audioEncoder.encodeQueueSize > 16) {
-            await new Promise((r) => window.setTimeout(r, 4));
-          }
+      const ch0 = chunkBuf ? chunkBuf.getChannelData(0) : null;
+      const ch1 = chunkBuf
+        ? chunkBuf.numberOfChannels > 1
+          ? chunkBuf.getChannelData(1)
+          : ch0
+        : null;
+      const actualSamples = chunkBuf ? Math.min(winSamples, chunkBuf.length) : winSamples;
+
+      for (let offset = 0; offset < winSamples; offset += AAC_FRAME_SAMPLES) {
+        if (shouldAbort() || fatalError || diskWriteError) break;
+        const count = Math.min(AAC_FRAME_SAMPLES, winSamples - offset);
+        const planar = new Float32Array(count * 2);
+
+        if (ch0 && ch1 && offset < actualSamples) {
+          const copyCount = Math.min(count, actualSamples - offset);
+          planar.set(ch0.subarray(offset, offset + copyCount), 0);
+          planar.set(ch1.subarray(offset, offset + copyCount), count);
+        }
+
+        const globalSample = winStartSample + offset;
+        const audioData = new AudioData({
+          format: 'f32-planar',
+          sampleRate: audioSampleRate,
+          numberOfFrames: count,
+          numberOfChannels: 2,
+          timestamp: Math.round((globalSample / audioSampleRate) * 1_000_000),
+          data: planar,
+        });
+        audioEncoder.encode(audioData);
+        audioData.close();
+
+        if (audioEncoder.encodeQueueSize > 16) {
+          await new Promise<void>((r) => window.setTimeout(r, 4));
         }
       }
 
-      // Deterministic frame-by-frame video decode -> WebGPU composite -> VideoEncoder
+      audioSampleCursor += winSamples;
+      audioEncodedUntilSec = startTime + audioSampleCursor / audioSampleRate;
+      emitProgress(currentFrame, useDiskStream ? 'Streaming MP4 to Disk' : 'Encoding MP4');
+    };
+
+    const encodePhaseLabel = useDiskStream ? 'Streaming MP4 to Disk' : 'Encoding MP4';
+    let lastYieldTime = performance.now();
+
+    try {
+      // Deterministic interleaved frame-by-frame decode -> WebGPU composite -> VideoEncoder
       for (let i = 0; i < totalFrames; i++) {
         if (shouldAbort()) break;
         if (fatalError) throw fatalError;
+        if (diskWriteError) throw diskWriteError;
 
         const seqTime = startTime + i / fps;
-        await syncAndWaitActiveVideos(sequence, seqTime, mediaMap, videoPool);
+
+        // Interleave 30-second audio chunks right ahead of video frames (keeps RAM flat & MP4 interleaved!)
+        while (useAudio && audioSampleCursor < totalAudioSamples && seqTime + 0.5 >= audioEncodedUntilSec) {
+          await encodeNextAudioChunk(i);
+          if (shouldAbort() || fatalError || diskWriteError) break;
+        }
+        if (shouldAbort()) break;
+        if (fatalError) throw fatalError;
+        if (diskWriteError) throw diskWriteError;
+
+        await videoPool.syncAndWait(seqTime);
         if (shouldAbort()) break;
 
         compositor.render(w, h, sequence, seqTime, mediaMap, {
@@ -535,34 +885,92 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
         videoEncoder.encode(frame, { keyFrame: i % keyFrameInterval === 0 });
         frame.close();
 
-        onProgress(i + 1, totalFrames, 'Encoding MP4');
+        emitProgress(i + 1, encodePhaseLabel);
 
-        while (videoEncoder.encodeQueueSize > 6 && !shouldAbort() && !fatalError) {
-          await new Promise((r) => window.setTimeout(r, 6));
+        // Apply backpressure on hardware video encoder and disk stream writer so RAM never spikes
+        while (videoEncoder.encodeQueueSize > 6 && !shouldAbort() && !fatalError && !diskWriteError) {
+          await new Promise<void>((r) => window.setTimeout(r, 4));
         }
-        if (i % 4 === 0) {
-          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        if (pendingDiskWrites > 2) {
+          await writeChain;
         }
+
+        // Wall-clock UI yield (32ms cadence) keeps Cancel & progress bar responsive without vsync cap
+        const now = performance.now();
+        if (now - lastYieldTime >= 32) {
+          lastYieldTime = now;
+          await new Promise<void>((r) => window.setTimeout(r, 0));
+        }
+      }
+
+      // Encode any final trailing audio chunk if audio extends slightly past final video timestamp
+      while (useAudio && audioSampleCursor < totalAudioSamples && !shouldAbort() && !fatalError && !diskWriteError) {
+        await encodeNextAudioChunk(totalFrames);
       }
 
       if (fatalError) throw fatalError;
+      if (diskWriteError) throw diskWriteError;
 
       if (!shouldAbort()) {
-        onProgress(totalFrames, totalFrames, 'Finalizing FastStart MP4');
+        emitProgress(
+          totalFrames,
+          useDiskStream ? 'Flushing Stream to Disk' : 'Finalizing MP4',
+          true
+        );
         await videoEncoder.flush();
         if (audioEncoder) await audioEncoder.flush();
+        if (fatalError) throw fatalError;
+
         muxer.finalize();
 
-        const blob = new Blob([muxer.target.buffer], { type: 'video/mp4' });
+        const elapsedSec = Math.max(0.001, (performance.now() - wallStart) / 1000);
+        const avgFps = totalFrames / elapsedSec;
+
+        if (useDiskStream && writableStream) {
+          await writeChain;
+          if (diskWriteError) throw diskWriteError;
+          await writableStream.close();
+          return {
+            savedToDisk: true,
+            sizeBytes: bytesWritten,
+            ext: 'mp4',
+            mimeType: 'video/mp4',
+            codecLabel: videoChoice.label,
+            storageMode,
+            elapsedSec,
+            avgFps,
+          };
+        }
+
+        const blob = useChunkedMemory
+          ? chunkedWriter!.toBlob('video/mp4')
+          : new Blob([arrayTarget!.buffer], { type: 'video/mp4' });
+
         return {
           blob,
+          savedToDisk: false,
+          sizeBytes: blob.size,
           ext: 'mp4',
           mimeType: 'video/mp4',
           codecLabel: videoChoice.label,
+          storageMode,
+          elapsedSec,
+          avgFps,
         };
       }
 
+      // Cancelled — abort partial disk stream cleanly
+      if (useDiskStream && writableStream?.abort) {
+        await writableStream.abort().catch(() => {});
+      }
+      chunkedWriter?.clear();
       throw new Error('Export cancelled');
+    } catch (err) {
+      if (useDiskStream && writableStream?.abort) {
+        await writableStream.abort().catch(() => {});
+      }
+      chunkedWriter?.clear();
+      throw err;
     } finally {
       videoPool.dispose();
       try {
@@ -610,13 +1018,17 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
 
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (ev) => {
-    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    if (ev.data && ev.data.size > 0) {
+      chunks.push(ev.data);
+      bytesWritten += ev.data.size;
+    }
   };
   const donePromise = new Promise<Blob>((resolve) => {
     recorder.onstop = () => resolve(new Blob(chunks, { type: chosen.mime }));
   });
 
-  const fallbackPool = await prepareIsolatedExportVideos(sequence, startTime, endTime, mediaMap);
+  const fallbackPool = new SlidingExportVideoPool(sequence, startTime, endTime, mediaMap, 5, 8);
+  await fallbackPool.primeInitial(startTime);
   try {
     compositor.render(w, h, sequence, startTime, mediaMap, { isPlaying: false, exactSeek: true, isExport: true });
     await new Promise((r) => window.setTimeout(r, 180));
@@ -632,12 +1044,12 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
         const elapsedSec = (performance.now() - startWall) / 1000;
         const seqTime = startTime + elapsedSec;
         if (elapsedSec >= duration) {
-          onProgress(totalFrames, totalFrames, 'Finalizing WebM');
+          emitProgress(totalFrames, 'Finalizing WebM', true);
           resolve();
           return;
         }
         compositor.render(w, h, sequence, seqTime, mediaMap, { isPlaying: true, isExport: true });
-        onProgress(Math.min(totalFrames, Math.round(elapsedSec * fps)), totalFrames, 'Recording WebM');
+        emitProgress(Math.min(totalFrames, Math.round(elapsedSec * fps)), 'Recording WebM');
         requestAnimationFrame(tick);
       };
       requestAnimationFrame(tick);
@@ -646,11 +1058,17 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
     recorder.stop();
     audioMix?.stop();
     const blob = await donePromise;
+    const elapsedSec = Math.max(0.001, (performance.now() - wallStart) / 1000);
     return {
       blob,
+      savedToDisk: false,
+      sizeBytes: blob.size,
       ext: chosen.ext,
       mimeType: chosen.mime,
       codecLabel: chosen.mime,
+      storageMode: 'webm-fallback',
+      elapsedSec,
+      avgFps: totalFrames / elapsedSec,
     };
   } finally {
     fallbackPool.dispose();

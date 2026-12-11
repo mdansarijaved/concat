@@ -936,7 +936,7 @@ export function useEditorStore() {
   );
 
   const loadTemplate = useCallback(
-    (templateId: 'creator' | 'montage' | 'vertical' | 'minimal') => {
+    (templateId: 'creator' | 'montage' | 'vertical' | 'minimal' | 'feature45') => {
       commit((prev) => {
         const seq = prev.sequences.find((s) => s.id === prev.activeSequenceId);
         if (!seq) return prev;
@@ -947,10 +947,156 @@ export function useEditorStore() {
 
         let nextWidth = 3840;
         let nextHeight = 2160;
+        let nextFps = seq.fps;
+        let nextMarkers = seq.markers || [];
         let clips: TimelineClip[] = [];
 
         if (templateId === 'creator') {
           return { ...INITIAL_EDITOR_STATE, mediaLibrary: prev.mediaLibrary };
+        } else if (templateId === 'feature45') {
+          nextWidth = 3840;
+          nextHeight = 2160;
+          nextFps = 60;
+
+          // Build a full 45-minute (2,700s / 00:45:00:00) 4K 60fps multi-track feature edit:
+          // 45 one-minute 5-clip cycles (225 real clips, zero clamped freeze frames),
+          // 4 color-graded acts, 10 chapter/finale titles, and 360 continuous audio segments.
+          const cycleBlueprint = [
+            { mediaId: 'media-creator', name: '4962731-uhd_3840_2160_25fps.mp4', dur: 14, srcDur: 22, trims: [0, 4, 2] },
+            { mediaId: 'media-track', name: '8053491-uhd_3840_2160_25fps.mp4', dur: 8, srcDur: 9, trims: [0.2, 0.5, 0.1] },
+            { mediaId: 'media-cove', name: '856973-uhd_3840_2160_25fps.mp4', dur: 12, srcDur: 14, trims: [0.4, 1.0, 0.2] },
+            { mediaId: 'media-tulips', name: '3129671-uhd_3840_2160_30fps.mp4', dur: 14, srcDur: 30, trims: [0, 7, 13] },
+            { mediaId: 'media-night', name: '3015510-hd_1920_1080_24fps.mp4', dur: 12, srcDur: 21, trims: [0, 4, 6] },
+          ] as const;
+
+          let cursor = 0;
+          for (let cycle = 0; cycle < 45; cycle++) {
+            for (let idx = 0; idx < cycleBlueprint.length; idx++) {
+              const bp = cycleBlueprint[idx];
+              const isFirst = cycle === 0 && idx === 0;
+              const isLast = cycle === 44 && idx === cycleBlueprint.length - 1;
+              const transType = (cycle + idx) % 2 === 0 ? 'cross-dissolve' : 'zoom-in';
+              const transDur = transType === 'cross-dissolve' ? 0.5 : 0.4;
+              clips.push({
+                id: `f45-v-${cycle}-${idx}`,
+                trackId: vidTrack,
+                type: 'video',
+                name: bp.name,
+                mediaId: bp.mediaId,
+                startTime: cursor,
+                duration: bp.dur,
+                trimStart: bp.trims[cycle % bp.trims.length],
+                sourceDuration: bp.srcDur,
+                transform: { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 },
+                ...(!isFirst ? { transitionIn: { type: transType, duration: transDur } } : {}),
+                ...(!isLast ? { transitionOut: { type: transType, duration: transDur } } : {}),
+              });
+              cursor += bp.dur;
+            }
+          }
+
+          // 4 graded feature acts covering the full 2,700s timeline
+          const actGrades: { name: string; preset: EffectPresetId; start: number; dur: number }[] = [
+            { name: 'Act I · Cinematic', preset: 'cinematic', start: 0, dur: 675 },
+            { name: 'Act II · Golden Hour', preset: 'golden-hour', start: 675, dur: 675 },
+            { name: 'Act III · Vivid', preset: 'vivid', start: 1350, dur: 675 },
+            { name: 'Act IV · Kodak 2383', preset: 'kodak-2383', start: 2025, dur: 675 },
+          ];
+          actGrades.forEach((act, idx) => {
+            clips.push({
+              id: `f45-fx-${idx}`,
+              trackId: fxTrack,
+              type: 'effect',
+              name: act.name,
+              startTime: act.start,
+              duration: act.dur,
+              trimStart: 0,
+              sourceDuration: act.dur,
+              effect: createEffectFromPreset(act.preset),
+            });
+          });
+
+          // 10 chapter titles & finale slate across the 45 minutes
+          const chapterTitles = [
+            { start: 0.5, dur: 7.0, text: 'FEATURE DOCUMENTARY · 4K60' },
+            { start: 300, dur: 6.5, text: 'CHAPTER 02 · IN MOTION' },
+            { start: 600, dur: 6.5, text: 'CHAPTER 03 · COASTAL LIGHT' },
+            { start: 900, dur: 6.5, text: 'CHAPTER 04 · GOLDEN HOUR' },
+            { start: 1200, dur: 6.5, text: 'CHAPTER 05 · MIDPOINT STUDY' },
+            { start: 1500, dur: 6.5, text: 'CHAPTER 06 · VIVID HORIZON' },
+            { start: 1800, dur: 6.5, text: 'CHAPTER 07 · STUDIO NOTES' },
+            { start: 2100, dur: 6.5, text: 'CHAPTER 08 · KODAK 2383' },
+            { start: 2400, dur: 6.5, text: 'CHAPTER 09 · NIGHTFALL' },
+            { start: 2686, dur: 13.0, text: 'FINALE · 45:00 MASTER' },
+          ];
+          chapterTitles.forEach((ch, idx) => {
+            clips.push({
+              id: `f45-txt-${idx}`,
+              trackId: textTrack,
+              type: 'text',
+              name: ch.text,
+              startTime: ch.start,
+              duration: ch.dur,
+              trimStart: 0,
+              sourceDuration: 20,
+              text: ch.text,
+              textStyle: {
+                ...DEFAULT_TEXT_STYLE,
+                fontFamily: 'Syne',
+                fontWeight: 800,
+                fontSize: idx === 0 || idx === chapterTitles.length - 1 ? 8.2 : 6.4,
+                background: idx !== 0 && idx !== chapterTitles.length - 1,
+                backgroundColor: '#000000',
+                backgroundOpacity: 72,
+              },
+              transform: {
+                x: 0,
+                y: idx === 0 || idx === chapterTitles.length - 1 ? 0 : 0.34,
+                scale: 94,
+                rotation: 0,
+                opacity: 100,
+              },
+            });
+          });
+
+          // Continuous audio bed across all 2,700s (180 × 15s cycles = 360 clips, zero silent gaps)
+          let audCursor = 0;
+          for (let i = 0; i < 180; i++) {
+            clips.push({
+              id: `f45-a1-${i}`,
+              trackId: audTrack,
+              type: 'audio',
+              name: 'speech-chatterbox_bria-1790259824207.wav',
+              mediaId: 'media-speech-1',
+              startTime: audCursor,
+              duration: 10.0,
+              trimStart: 0,
+              sourceDuration: 11.8,
+              audio: { volume: 100, fadeIn: 0.12, fadeOut: 0.12, muted: false, speed: 1 },
+            });
+            audCursor += 10.0;
+            clips.push({
+              id: `f45-a2-${i}`,
+              trackId: audTrack,
+              type: 'audio',
+              name: 'speech-chatterbox_bria-1790259829941.wav',
+              mediaId: 'media-speech-2',
+              startTime: audCursor,
+              duration: 5.0,
+              trimStart: 0,
+              sourceDuration: 5.0,
+              audio: { volume: 100, fadeIn: 0.1, fadeOut: i === 179 ? 0.35 : 0.1, muted: false, speed: 1 },
+            });
+            audCursor += 5.0;
+          }
+
+          nextMarkers = [
+            { id: 'f45-m-0', time: 0, label: 'Act I · Opening', color: '#e64b3c' },
+            { id: 'f45-m-1', time: 675, label: 'Act II · Golden Hour', color: '#f59e0b' },
+            { id: 'f45-m-2', time: 1350, label: 'Act III · Vivid', color: '#38bdf8' },
+            { id: 'f45-m-3', time: 2025, label: 'Act IV · Kodak 2383', color: '#a855f7' },
+            { id: 'f45-m-4', time: 2685, label: 'Finale Cue (44:45)', color: '#22c55e' },
+          ];
         } else if (templateId === 'montage') {
           clips = [
             {
@@ -1158,7 +1304,18 @@ export function useEditorStore() {
           ...prev,
           selectedClipIds: clips[0] ? [clips[0].id] : [],
           sequences: prev.sequences.map((s) =>
-            s.id === seq.id ? { ...s, width: nextWidth, height: nextHeight, clips } : s
+            s.id === seq.id
+              ? {
+                  ...s,
+                  width: nextWidth,
+                  height: nextHeight,
+                  fps: nextFps,
+                  inPoint: null,
+                  outPoint: null,
+                  markers: nextMarkers,
+                  clips,
+                }
+              : s
           ),
         };
       });

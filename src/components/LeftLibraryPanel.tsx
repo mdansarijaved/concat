@@ -55,7 +55,7 @@ interface LeftLibraryPanelProps {
   onAddEffectPreset: (presetId: EffectPresetId) => void;
   onHoverEffectPreset: (presetId: EffectPresetId | null) => void;
   onApplyTransition: (type: TransitionType, duration: number) => void;
-  onLoadTemplate: (templateId: 'creator' | 'montage' | 'vertical' | 'minimal') => void;
+  onLoadTemplate: (templateId: 'creator' | 'montage' | 'vertical' | 'minimal' | 'feature45') => void;
 }
 
 const TOP_TABS: { id: LeftTabId; label: string; icon: React.ReactNode }[] = [
@@ -825,6 +825,12 @@ export function LeftLibraryPanel({
                 title: 'Editorial Promo',
                 meta: '16:9 · Serif · Soft Glow',
                 thumb: '/media/clip-tulips.jpg',
+              },
+              {
+                id: 'feature45',
+                title: 'Feature Documentary · 45m',
+                meta: '16:9 · 4K 60fps · 45:00 Master',
+                thumb: '/media/clip-night.jpg',
               },
             ] as const
           ).map((tpl) => (
