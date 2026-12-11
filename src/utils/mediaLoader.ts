@@ -170,10 +170,12 @@ class MediaCacheManager {
     if (!v) return undefined;
 
     if (v.readyState < 2) {
-      try {
-        v.load();
-      } catch {
-        // ignore if already loading
+      if (v.networkState === HTMLMediaElement.NETWORK_EMPTY || v.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+        try {
+          v.load();
+        } catch {
+          // ignore
+        }
       }
       await new Promise<void>((resolve) => {
         if (v.readyState >= 2) {
@@ -193,6 +195,20 @@ class MediaCacheManager {
         v.addEventListener('error', finish, { once: true });
         timer = window.setTimeout(finish, timeoutMs);
       });
+    }
+
+    // Prime Chromium hardware video sink once on unplayed <video> so importExternalTexture has an active frame
+    if (v.readyState >= 2 && v.played.length === 0) {
+      v.muted = true;
+      v.playsInline = true;
+      try {
+        await v.play();
+        await new Promise<void>((r) => window.setTimeout(r, 45));
+      } catch {
+        // ignore autoplay rejections if any
+      } finally {
+        v.pause();
+      }
     }
 
     if (v.readyState >= 1) {

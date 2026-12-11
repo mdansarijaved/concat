@@ -1028,25 +1028,69 @@ export class HybridCompositor {
     this.postBindGroup = null;
   }
 
-  private getOrUploadImageTexture(mediaId: string, img: HTMLImageElement): CachedGpuTexture | null {
-    if (!this.device || !img.complete || img.naturalWidth === 0) return null;
-    const hash = `${img.src}_${img.naturalWidth}x${img.naturalHeight}`;
-    const existing = this.imageTexCache.get(mediaId);
+  private scratchVideoCanvas: HTMLCanvasElement | null = null;
+  private scratchVideoCtx: CanvasRenderingContext2D | null = null;
+
+  private uploadExternalSourceTexture(
+    cacheKey: string,
+    source: HTMLImageElement | HTMLCanvasElement,
+    w: number,
+    h: number,
+    hash: string
+  ): CachedGpuTexture | null {
+    if (!this.device || w <= 0 || h <= 0) return null;
+    const existing = this.imageTexCache.get(cacheKey);
     if (existing && existing.hash === hash) return existing;
 
-    existing?.texture.destroy();
+    // Reuse existing GPUTexture allocation if dimensions match (zero allocation churn during video scrubbing)
+    let texture = existing && existing.width === w && existing.height === h ? existing.texture : null;
+    if (!texture) {
+      existing?.texture.destroy();
+      texture = this.device.createTexture({
+        label: `MediaTex_${cacheKey}`,
+        size: [w, h],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+    }
+    try {
+      this.device.queue.copyExternalImageToTexture({ source }, { texture }, [w, h]);
+    } catch {
+      return null;
+    }
+    const entry = { texture, width: w, height: h, hash };
+    this.imageTexCache.set(cacheKey, entry);
+    return entry;
+  }
+
+  private getOrUploadImageTexture(mediaId: string, img: HTMLImageElement): CachedGpuTexture | null {
+    if (!img.complete || img.naturalWidth === 0) return null;
     const w = img.naturalWidth;
     const h = img.naturalHeight;
-    const texture = this.device.createTexture({
-      label: `ImageTex_${mediaId}`,
-      size: [w, h],
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
-    });
-    this.device.queue.copyExternalImageToTexture({ source: img }, { texture }, [w, h]);
-    const entry = { texture, width: w, height: h, hash };
-    this.imageTexCache.set(mediaId, entry);
-    return entry;
+    return this.uploadExternalSourceTexture(mediaId, img, w, h, `${img.src}_${w}x${h}`);
+  }
+
+  private getOrUploadVideoFrameTexture(mediaId: string, video: HTMLVideoElement): CachedGpuTexture | null {
+    if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return null;
+    const w = video.videoWidth;
+    const h = video.videoHeight;
+    const hash = `vid_${w}x${h}_${video.currentTime.toFixed(4)}`;
+    const existing = this.imageTexCache.get(`${mediaId}_vframe`);
+    if (existing && existing.hash === hash) return existing;
+
+    if (!this.scratchVideoCanvas && typeof document !== 'undefined') {
+      this.scratchVideoCanvas = document.createElement('canvas');
+      this.scratchVideoCtx = this.scratchVideoCanvas.getContext('2d', { alpha: false });
+    }
+    if (!this.scratchVideoCanvas || !this.scratchVideoCtx) return null;
+    if (this.scratchVideoCanvas.width !== w) this.scratchVideoCanvas.width = w;
+    if (this.scratchVideoCanvas.height !== h) this.scratchVideoCanvas.height = h;
+    try {
+      this.scratchVideoCtx.drawImage(video, 0, 0, w, h);
+    } catch {
+      return null;
+    }
+    return this.uploadExternalSourceTexture(`${mediaId}_vframe`, this.scratchVideoCanvas, w, h, hash);
   }
 
   private getOrUploadTextTexture(
@@ -1328,10 +1372,15 @@ export class HybridCompositor {
             srcW = loaded.videoEl.videoWidth || 1920;
             srcH = loaded.videoEl.videoHeight || 1080;
           } catch {
-            // Fall back to poster if frame not ready
+            // If WebGPU external video sink isn't active yet on paused/offscreen video, copy decoded frame directly
+            cachedImg = this.getOrUploadVideoFrameTexture(media.id, loaded.videoEl);
+            if (cachedImg) {
+              srcW = cachedImg.width;
+              srcH = cachedImg.height;
+            }
           }
         }
-        if (!externalTex && loaded.fallbackImageEl && loaded.fallbackImageEl.complete) {
+        if (!externalTex && !cachedImg && loaded.fallbackImageEl && loaded.fallbackImageEl.complete) {
           cachedImg = this.getOrUploadImageTexture(`${media.id}_thumb`, loaded.fallbackImageEl);
           if (cachedImg) {
             srcW = cachedImg.width;

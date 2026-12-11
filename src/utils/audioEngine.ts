@@ -495,16 +495,20 @@ class TimelineAudioEngine {
         const gain = ctx.createGain();
         const fadeIn = clip.audio?.fadeIn ?? 0;
         const fadeOut = clip.audio?.fadeOut ?? 0;
+        let envelopeEnd = when;
         if (fadeIn > 0.02 && offsetInClip < fadeIn) {
+          envelopeEnd = when + Math.min(dur, fadeIn - offsetInClip);
           gain.gain.setValueAtTime(0.001, when);
-          gain.gain.linearRampToValueAtTime(baseVol, when + Math.min(dur, fadeIn - offsetInClip));
+          gain.gain.linearRampToValueAtTime(baseVol, envelopeEnd);
         } else {
           gain.gain.setValueAtTime(baseVol, when);
         }
         if (fadeOut > 0.02 && dur > 0.05) {
-          const fadeOutStart = Math.max(when, when + dur - fadeOut);
-          gain.gain.setValueAtTime(baseVol, fadeOutStart);
-          gain.gain.linearRampToValueAtTime(0.001, when + dur);
+          const fadeOutStart = Math.max(envelopeEnd, when + dur - fadeOut);
+          if (when + dur > fadeOutStart) {
+            gain.gain.setValueAtTime(baseVol, fadeOutStart);
+            gain.gain.linearRampToValueAtTime(0.001, when + dur);
+          }
         }
 
         const totalPan = clamp((trk?.pan ?? 0) + (clip.audio?.pan ?? 0), -1, 1);
