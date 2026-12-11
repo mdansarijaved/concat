@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ChevronDown,
   Copy,
   Eye,
@@ -42,6 +43,7 @@ import {
 import { getAllClipKeyframeTimes } from '../engine/keyframes';
 import { playbackClock } from '../engine/playbackClock';
 import { clamp, formatRulerTime, formatTimecode } from '../utils/timecode';
+import { KeyframeGraphDrawer } from './KeyframeGraphDrawer';
 
 interface TimelinePanelProps {
   sequences: Sequence[];
@@ -147,6 +149,7 @@ export function TimelinePanel({
 
   const [toolMode, setToolMode] = useState<ToolMode>('select');
   const [rippleMode, setRippleMode] = useState(false);
+  const [showGraphEditor, setShowGraphEditor] = useState(false);
   const [density, setDensity] = useState<TrackDensity>('standard');
   const [snapLineTime, setSnapLineTime] = useState<number | null>(null);
   const [rulerHoverTime, setRulerHoverTime] = useState<number | null>(null);
@@ -835,6 +838,16 @@ export function TimelinePanel({
           >
             {masterMuted ? <VolumeX size={13.5} /> : <Volume2 size={13.5} />}
           </button>
+
+          <div className="toolbar-sep" />
+
+          <button
+            className={`tool-btn ${showGraphEditor ? 'active' : ''}`}
+            title="Keyframe Graph & Easing Curve Editor (After Effects / Premiere Curve View)"
+            onClick={() => setShowGraphEditor((v) => !v)}
+          >
+            <Activity size={13.5} />
+          </button>
         </div>
 
         {/* Right Markers, Fit & Zoom */}
@@ -945,6 +958,22 @@ export function TimelinePanel({
           </button>
         </div>
       </div>
+
+      {/* Interactive Keyframe Curve & Easing Graph Editor Drawer */}
+      {showGraphEditor && (
+        <KeyframeGraphDrawer
+          clip={
+            selectedClipIds.length > 0
+              ? activeSequence.clips.find((c) => c.id === selectedClipIds[0]) || null
+              : null
+          }
+          currentTime={currentTime}
+          onSeek={onSeek}
+          onUpdateClip={onUpdateClip}
+          onCommitDragHistory={onCommitDragHistory}
+          onClose={() => setShowGraphEditor(false)}
+        />
+      )}
 
       {/* Multi-Track Body */}
       <div className="timeline-body">
