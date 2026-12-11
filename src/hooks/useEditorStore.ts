@@ -350,13 +350,28 @@ export function useEditorStore() {
   );
 
   const toggleTrackProp = useCallback(
-    (trackId: string, prop: 'locked' | 'hidden' | 'muted') => {
+    (trackId: string, prop: 'locked' | 'hidden' | 'muted' | 'solo') => {
       updateActiveSequence((seq) => ({
         ...seq,
         tracks: seq.tracks.map((t) =>
           t.id === trackId ? { ...t, [prop]: !t[prop] } : t
         ),
       }));
+    },
+    [updateActiveSequence]
+  );
+
+  const updateTrack = useCallback(
+    (trackId: string, patch: Partial<Track>, recordHistory = false) => {
+      updateActiveSequence(
+        (seq) => ({
+          ...seq,
+          tracks: seq.tracks.map((t) =>
+            t.id === trackId ? { ...t, ...patch } : t
+          ),
+        }),
+        recordHistory
+      );
     },
     [updateActiveSequence]
   );
@@ -1138,6 +1153,7 @@ export function useEditorStore() {
     addSequence,
     addTrack,
     toggleTrackProp,
+    updateTrack,
     setWorkArea,
     addMarker,
     clearMarkers,

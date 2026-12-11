@@ -20,6 +20,7 @@ class TimelineAudioEngine {
   private synthGain: GainNode | null = null;
   private synthFilter: BiquadFilterNode | null = null;
   private isMuted = false;
+  private masterGainDb = 0;
   private demoLevel = 0;
 
   private ensureContext(): AudioContext | null {
@@ -52,11 +53,29 @@ class TimelineAudioEngine {
     return this.ctx;
   }
 
+  private dbToLinear(db: number): number {
+    if (db <= -35.5) return 0;
+    return Math.pow(10, db / 20);
+  }
+
   setMasterMuted(muted: boolean) {
     this.isMuted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.85, this.ctx.currentTime, 0.03);
+      const target = muted ? 0 : 0.85 * this.dbToLinear(this.masterGainDb);
+      this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.03);
     }
+  }
+
+  setMasterGainDb(db: number) {
+    this.masterGainDb = clamp(db, -36, 12);
+    if (this.masterGain && this.ctx && !this.isMuted) {
+      const target = 0.85 * this.dbToLinear(this.masterGainDb);
+      this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.025);
+    }
+  }
+
+  getMasterGainDb(): number {
+    return this.masterGainDb;
   }
 
   startPlayback(
@@ -70,10 +89,13 @@ class TimelineAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
 
-    const mutedTracks = new Set(sequence.tracks.filter((t) => t.muted).map((t) => t.id));
+    const trackMap = new Map(sequence.tracks.map((t) => [t.id, t]));
+    const hasSoloTrack = sequence.tracks.some((t) => Boolean(t.solo));
 
     for (const clip of sequence.clips) {
-      if (clip.disabled || mutedTracks.has(clip.trackId)) continue;
+      const trk = trackMap.get(clip.trackId);
+      if (clip.disabled || trk?.muted) continue;
+      if (hasSoloTrack && !trk?.solo) continue;
       if (clip.type !== 'audio' && clip.type !== 'video') continue;
       if (clip.audio?.muted) continue;
 
@@ -91,7 +113,8 @@ class TimelineAudioEngine {
         src.playbackRate.value = clamp(speed, 0.25, 4);
 
         const gain = ctx.createGain();
-        const vol = clamp((clip.audio?.volume ?? 100) / 100, 0, 2);
+        const trackLinear = this.dbToLinear(trk?.gainDb ?? 0);
+        const vol = clamp(((clip.audio?.volume ?? 100) / 100) * trackLinear, 0, 3);
         const now = ctx.currentTime;
         const when = now + Math.max(0, (clip.startTime - startTime) / shuttleRate);
         const offsetInClip = Math.max(0, startTime - clip.startTime);
@@ -107,13 +130,13 @@ class TimelineAudioEngine {
         const fadeOut = clip.audio?.fadeOut ?? 0;
         if (fadeIn > 0.02 && offsetInClip < fadeIn) {
           gain.gain.setValueAtTime(0.001, when);
-          gain.gain.linearRampToValueAtTime(vol, when + Math.min(remaining, (fadeIn - offsetInClip) / shuttleRate));
+          gain.gain.linearRampToValueAtTime(Math.max(0.001, vol), when + Math.min(remaining, (fadeIn - offsetInClip) / shuttleRate));
         } else {
           gain.gain.setValueAtTime(vol, when);
         }
         if (fadeOut > 0.02 && remaining > 0.05) {
           const fadeOutStart = Math.max(when, when + remaining - fadeOut / shuttleRate);
-          gain.gain.setValueAtTime(vol, fadeOutStart);
+          gain.gain.setValueAtTime(Math.max(0.001, vol), fadeOutStart);
           gain.gain.linearRampToValueAtTime(0.001, when + remaining);
         }
 
@@ -149,7 +172,16 @@ class TimelineAudioEngine {
         } else {
           high.connect(gain);
         }
-        gain.connect(this.masterGain);
+
+        const totalPan = clamp((trk?.pan ?? 0) + (clip.audio?.pan ?? 0), -1, 1);
+        if (typeof ctx.createStereoPanner === 'function' && Math.abs(totalPan) > 0.005) {
+          const panner = ctx.createStereoPanner();
+          panner.pan.value = totalPan;
+          gain.connect(panner);
+          panner.connect(this.masterGain);
+        } else {
+          gain.connect(this.masterGain);
+        }
 
         try {
           src.start(when, bufferOffset, remaining * shuttleRate);
@@ -162,13 +194,18 @@ class TimelineAudioEngine {
 
     // Soft ambient studio cadence for built-in demo speech clips
     const hasDemoAudio = sequence.clips.some(
-      (c) =>
-        c.type === 'audio' &&
-        !c.disabled &&
-        !mutedTracks.has(c.trackId) &&
-        !c.audio?.muted &&
-        c.mediaId &&
-        !mediaCache.getAudioBuffer(c.mediaId)
+      (c) => {
+        const trk = trackMap.get(c.trackId);
+        return (
+          c.type === 'audio' &&
+          !c.disabled &&
+          !trk?.muted &&
+          (!hasSoloTrack || Boolean(trk?.solo)) &&
+          !c.audio?.muted &&
+          c.mediaId &&
+          !mediaCache.getAudioBuffer(c.mediaId)
+        );
+      }
     );
 
     if (hasDemoAudio) {
@@ -301,13 +338,16 @@ class TimelineAudioEngine {
       if (!AudioCtx) return null;
       const exportCtx = new AudioCtx();
       const dest = exportCtx.createMediaStreamDestination();
-      const mutedTracks = new Set(sequence.tracks.filter((t) => t.muted).map((t) => t.id));
+      const trackMap = new Map(sequence.tracks.map((t) => [t.id, t]));
+      const hasSoloTrack = sequence.tracks.some((t) => Boolean(t.solo));
       const sources: AudioBufferSourceNode[] = [];
 
       for (const clip of sequence.clips) {
+        const trk = trackMap.get(clip.trackId);
         if (
           clip.disabled ||
-          mutedTracks.has(clip.trackId) ||
+          trk?.muted ||
+          (hasSoloTrack && !trk?.solo) ||
           (clip.type !== 'audio' && clip.type !== 'video') ||
           clip.audio?.muted
         ) {
@@ -324,9 +364,18 @@ class TimelineAudioEngine {
         src.buffer = buffer;
         src.playbackRate.value = clamp(clip.audio?.speed ?? 1, 0.25, 4);
         const gain = exportCtx.createGain();
-        gain.gain.value = clamp((clip.audio?.volume ?? 100) / 100, 0, 2);
+        const trackLinear = this.dbToLinear(trk?.gainDb ?? 0) * this.dbToLinear(this.masterGainDb);
+        gain.gain.value = clamp(((clip.audio?.volume ?? 100) / 100) * trackLinear, 0, 3);
+        const totalPan = clamp((trk?.pan ?? 0) + (clip.audio?.pan ?? 0), -1, 1);
         src.connect(gain);
-        gain.connect(dest);
+        if (typeof exportCtx.createStereoPanner === 'function' && Math.abs(totalPan) > 0.005) {
+          const panner = exportCtx.createStereoPanner();
+          panner.pan.value = totalPan;
+          gain.connect(panner);
+          panner.connect(dest);
+        } else {
+          gain.connect(dest);
+        }
 
         const when = exportCtx.currentTime + Math.max(0, clip.startTime - startTime);
         const offset = Math.max(0, startTime - clip.startTime);

@@ -44,6 +44,7 @@ import { getAllClipKeyframeTimes } from '../engine/keyframes';
 import { playbackClock } from '../engine/playbackClock';
 import { clamp, formatRulerTime, formatTimecode } from '../utils/timecode';
 import { KeyframeGraphDrawer } from './KeyframeGraphDrawer';
+import { AudioMixerDrawer } from './AudioMixerDrawer';
 
 interface TimelinePanelProps {
   sequences: Sequence[];
@@ -65,6 +66,7 @@ interface TimelinePanelProps {
   onAddSequence: () => void;
   onAddTrack: (type: TrackType) => void;
   onToggleTrackProp: (trackId: string, prop: 'locked' | 'hidden' | 'muted') => void;
+  onUpdateTrack: (trackId: string, patch: Partial<Track>, recordHistory?: boolean) => void;
   onUpdateClip: (
     clipId: string,
     updater: (clip: TimelineClip) => TimelineClip,
@@ -120,6 +122,7 @@ export function TimelinePanel({
   onAddSequence,
   onAddTrack,
   onToggleTrackProp,
+  onUpdateTrack,
   onUpdateClip,
   onCommitDragHistory,
   onUndo,
@@ -150,6 +153,7 @@ export function TimelinePanel({
   const [toolMode, setToolMode] = useState<ToolMode>('select');
   const [rippleMode, setRippleMode] = useState(false);
   const [showGraphEditor, setShowGraphEditor] = useState(false);
+  const [showAudioMixer, setShowAudioMixer] = useState(false);
   const [density, setDensity] = useState<TrackDensity>('standard');
   const [snapLineTime, setSnapLineTime] = useState<number | null>(null);
   const [rulerHoverTime, setRulerHoverTime] = useState<number | null>(null);
@@ -844,9 +848,22 @@ export function TimelinePanel({
           <button
             className={`tool-btn ${showGraphEditor ? 'active' : ''}`}
             title="Keyframe Graph & Easing Curve Editor (After Effects / Premiere Curve View)"
-            onClick={() => setShowGraphEditor((v) => !v)}
+            onClick={() => {
+              setShowGraphEditor((v) => !v);
+              if (!showGraphEditor) setShowAudioMixer(false);
+            }}
           >
             <Activity size={13.5} />
+          </button>
+          <button
+            className={`tool-btn ${showAudioMixer ? 'active' : ''}`}
+            title="Fairlight / Premiere Multi-Track Audio Mixer (Track Gain, Stereo Pan, Solo/Mute)"
+            onClick={() => {
+              setShowAudioMixer((v) => !v);
+              if (!showAudioMixer) setShowGraphEditor(false);
+            }}
+          >
+            <SlidersHorizontal size={13.5} />
           </button>
         </div>
 
@@ -972,6 +989,17 @@ export function TimelinePanel({
           onUpdateClip={onUpdateClip}
           onCommitDragHistory={onCommitDragHistory}
           onClose={() => setShowGraphEditor(false)}
+        />
+      )}
+
+      {/* Fairlight / Premiere Multi-Track Audio Mixer Console Drawer */}
+      {showAudioMixer && (
+        <AudioMixerDrawer
+          sequence={activeSequence}
+          masterMuted={masterMuted}
+          onToggleMasterMute={onToggleMasterMute}
+          onUpdateTrack={onUpdateTrack}
+          onClose={() => setShowAudioMixer(false)}
         />
       )}
 

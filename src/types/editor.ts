@@ -199,6 +199,7 @@ export interface AudioProps {
   fadeOut: number; // seconds
   muted: boolean;
   speed: number; // 0.25..4
+  pan?: number; // -1 (Left) .. +1 (Right)
   noiseReduction?: boolean;
   eq?: AudioEqProps;
 }
@@ -238,6 +239,9 @@ export interface Track {
   locked: boolean;
   hidden: boolean;
   muted: boolean;
+  solo?: boolean;
+  gainDb?: number; // -36..+12 dB (0 = unity)
+  pan?: number; // -1 (L) .. +1 (R)
 }
 
 export interface SequenceMarker {

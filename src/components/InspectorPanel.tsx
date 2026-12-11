@@ -1582,8 +1582,127 @@ export function InspectorPanel({
                 </div>
               </div>
 
+              <div className="prop-row">
+                <span className="prop-label">Stereo Pan</span>
+                <div className="prop-control">
+                  <input
+                    type="range"
+                    className="studio-range"
+                    min={-100}
+                    max={100}
+                    value={Math.round((aud.pan ?? 0) * 100)}
+                    title="Double-click to center Pan"
+                    onDoubleClick={() => patchAud({ pan: 0 })}
+                    onChange={(e) => patchAud({ pan: Number(e.target.value) / 100 }, false)}
+                  />
+                  <span className="unit-suffix" style={{ minWidth: 36, textAlign: 'right' }}>
+                    {Math.abs(aud.pan ?? 0) < 0.03
+                      ? 'C'
+                      : (aud.pan ?? 0) < 0
+                      ? `L${Math.round(Math.abs(aud.pan ?? 0) * 100)}`
+                      : `R${Math.round(Math.abs(aud.pan ?? 0) * 100)}`}
+                  </span>
+                </div>
+              </div>
+
               <div style={{ height: 1, background: 'var(--border-panel)', margin: '4px 0' }} />
               <div className="inspector-section-toggle">3-Band Parametric EQ</div>
+
+              {/* Interactive Visual Logarithmic Frequency-Response EQ Curve (20 Hz - 20 kHz) */}
+              {(() => {
+                const eqW = 220;
+                const eqH = 74;
+                const evalEqDb = (freqHz: number) => {
+                  // Smooth visual shelving + peaking approximation matching BiquadFilterNode (180Hz / 1.2kHz / 6kHz)
+                  const lowResp = eq.low / (1 + Math.pow(freqHz / 180, 2.2));
+                  const logDist = Math.log2(freqHz / 1200);
+                  const midResp = eq.mid * Math.exp(-(logDist * logDist) * 1.15);
+                  const highResp = eq.high / (1 + Math.pow(6000 / freqHz, 2.2));
+                  return clamp(lowResp + midResp + highResp, -14, 14);
+                };
+                const freqToX = (hz: number) =>
+                  ((Math.log10(hz) - Math.log10(20)) / (Math.log10(20000) - Math.log10(20))) * eqW;
+                const dbToY = (db: number) => eqH * 0.5 - (db / 14) * (eqH * 0.44);
+
+                let d = '';
+                const steps = 64;
+                for (let i = 0; i <= steps; i++) {
+                  const t = i / steps;
+                  const hz = 20 * Math.pow(1000, t);
+                  const x = t * eqW;
+                  const y = dbToY(evalEqDb(hz));
+                  d += i === 0 ? `M ${x.toFixed(1)} ${y.toFixed(1)}` : ` L ${x.toFixed(1)} ${y.toFixed(1)}`;
+                }
+                const fillD = `${d} L ${eqW} ${eqH * 0.5} L 0 ${eqH * 0.5} Z`;
+
+                const startDragEqNode = (e: React.MouseEvent, band: 'low' | 'mid' | 'high') => {
+                  e.preventDefault();
+                  const svg = (e.currentTarget as SVGElement).ownerSVGElement;
+                  if (!svg) return;
+                  const rect = svg.getBoundingClientRect();
+                  const onMove = (ev: MouseEvent) => {
+                    const normY = clamp((ev.clientY - rect.top) / Math.max(1, rect.height), 0.05, 0.95);
+                    const db = clamp(Math.round(((0.5 - normY) / 0.44) * 14 * 2) / 2, -12, 12);
+                    patchAud({ eq: { ...eq, [band]: db } }, false);
+                  };
+                  const onUp = () => {
+                    window.removeEventListener('mousemove', onMove);
+                    window.removeEventListener('mouseup', onUp);
+                  };
+                  window.addEventListener('mousemove', onMove);
+                  window.addEventListener('mouseup', onUp);
+                };
+
+                const nodes: { band: 'low' | 'mid' | 'high'; hz: number; db: number; color: string }[] = [
+                  { band: 'low', hz: 180, db: eq.low, color: '#38bdf8' },
+                  { band: 'mid', hz: 1200, db: eq.mid, color: '#f59e0b' },
+                  { band: 'high', hz: 6000, db: eq.high, color: '#34d399' },
+                ];
+
+                return (
+                  <svg
+                    viewBox={`0 0 ${eqW} ${eqH}`}
+                    style={{
+                      width: '100%',
+                      height: 76,
+                      background: '#111114',
+                      borderRadius: 6,
+                      border: '1px solid var(--border-subtle)',
+                      display: 'block',
+                      marginBottom: 4,
+                    }}
+                  >
+                    {/* 0 dB center & ±6 dB grid */}
+                    <line x1={0} y1={eqH * 0.5} x2={eqW} y2={eqH * 0.5} stroke="rgba(255,255,255,0.14)" strokeWidth="1" />
+                    <line x1={0} y1={dbToY(6)} x2={eqW} y2={dbToY(6)} stroke="rgba(255,255,255,0.05)" strokeDasharray="2 3" />
+                    <line x1={0} y1={dbToY(-6)} x2={eqW} y2={dbToY(-6)} stroke="rgba(255,255,255,0.05)" strokeDasharray="2 3" />
+                    {[100, 1000, 10000].map((hz) => (
+                      <g key={hz}>
+                        <line x1={freqToX(hz)} y1={0} x2={freqToX(hz)} y2={eqH} stroke="rgba(255,255,255,0.05)" />
+                        <text x={freqToX(hz) + 2} y={eqH - 4} fill="rgba(255,255,255,0.32)" fontSize="7.5" fontFamily="var(--font-mono)">
+                          {hz >= 1000 ? `${hz / 1000}k` : `${hz}`}
+                        </text>
+                      </g>
+                    ))}
+                    <path d={fillD} fill="rgba(56, 189, 248, 0.14)" />
+                    <path d={d} fill="none" stroke="#38bdf8" strokeWidth="1.7" />
+                    {nodes.map((n) => (
+                      <circle
+                        key={n.band}
+                        cx={freqToX(n.hz)}
+                        cy={dbToY(n.db)}
+                        r={4.2}
+                        fill="#141418"
+                        stroke={n.color}
+                        strokeWidth="1.8"
+                        style={{ cursor: 'ns-resize' }}
+                        onMouseDown={(e) => startDragEqNode(e, n.band)}
+                        onDoubleClick={() => patchAud({ eq: { ...eq, [n.band]: 0 } })}
+                      />
+                    ))}
+                  </svg>
+                );
+              })()}
 
               {(
                 [

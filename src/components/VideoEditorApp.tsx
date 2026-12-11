@@ -998,6 +998,7 @@ export function VideoEditorApp() {
           showToast(`Added ${type} track`);
         }}
         onToggleTrackProp={store.toggleTrackProp}
+        onUpdateTrack={store.updateTrack}
         onUpdateClip={store.updateClip}
         onCommitDragHistory={() => store.pushSnapshot(state)}
         onUndo={store.undo}
