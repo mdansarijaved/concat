@@ -25,6 +25,51 @@ import { clamp, uid } from '../utils/timecode';
 
 const MAX_HISTORY = 80;
 
+export interface HistoryLogEntry {
+  id: string;
+  label: string;
+  timestamp: number;
+  index: number;
+  isCurrent: boolean;
+  isFuture: boolean;
+}
+
+interface HistorySnapshot {
+  id: string;
+  label: string;
+  timestamp: number;
+  state: EditorState;
+}
+
+function inferHistoryLabel(prev: EditorState, next: EditorState): string {
+  if (prev.projectName !== next.projectName) return `Rename "${next.projectName}"`;
+  if (next.mediaLibrary.length > prev.mediaLibrary.length) return 'Import Media';
+  if (next.sequences.length > prev.sequences.length) return 'New Sequence';
+
+  const prevSeq = prev.sequences.find((s) => s.id === prev.activeSequenceId);
+  const nextSeq = next.sequences.find((s) => s.id === next.activeSequenceId);
+  if (prevSeq && nextSeq) {
+    if (prevSeq.width !== nextSeq.width || prevSeq.height !== nextSeq.height || prevSeq.fps !== nextSeq.fps) {
+      return `Format ${nextSeq.width}×${nextSeq.height} · ${nextSeq.fps}fps`;
+    }
+    if (nextSeq.tracks.length > prevSeq.tracks.length) return 'Add Track';
+    if ((nextSeq.markers?.length ?? 0) !== (prevSeq.markers?.length ?? 0)) return 'Update Markers';
+    if (nextSeq.clips.length > prevSeq.clips.length) {
+      const diff = nextSeq.clips.length - prevSeq.clips.length;
+      return diff === 1 ? 'Add / Split Clip' : `Add ${diff} Clips`;
+    }
+    if (nextSeq.clips.length < prevSeq.clips.length) return 'Delete Clip';
+    const changed = nextSeq.clips.find((c, i) => prevSeq.clips[i] !== c);
+    if (changed) {
+      if (changed.type === 'effect') return `Grade · ${changed.name}`;
+      if (changed.type === 'text') return `Text · ${changed.name.slice(0, 18)}`;
+      if (changed.type === 'audio') return `Audio · ${changed.name.slice(0, 18)}`;
+      return `Edit · ${changed.name.slice(0, 18)}`;
+    }
+  }
+  return 'Timeline Edit';
+}
+
 const AUTO_CAPTION_LINES = [
   'Welcome back to Concat Web Studio.',
   'Everything you see renders in real-time 4K at 60fps.',
@@ -34,9 +79,11 @@ const AUTO_CAPTION_LINES = [
 
 export function useEditorStore() {
   const [state, setState] = useState<EditorState>(INITIAL_EDITOR_STATE);
+  const [currentLabel, setCurrentLabel] = useState<string>('Initial Project');
+  const [currentTimestamp, setCurrentTimestamp] = useState<number>(() => Date.now());
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
-  const [historyPast, setHistoryPast] = useState<EditorState[]>([]);
-  const [historyFuture, setHistoryFuture] = useState<EditorState[]>([]);
+  const [historyPast, setHistoryPast] = useState<HistorySnapshot[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<HistorySnapshot[]>([]);
   const saveTimerRef = useRef<number | null>(null);
 
   const triggerSavePulse = useCallback(() => {
@@ -48,19 +95,26 @@ export function useEditorStore() {
   }, []);
 
   const commit = useCallback(
-    (updater: (prev: EditorState) => EditorState, recordHistory = true) => {
+    (updater: (prev: EditorState) => EditorState, recordHistory = true, customLabel?: string) => {
       setState((prev) => {
         const next = updater(prev);
         if (next === prev) return prev;
         if (recordHistory) {
-          setHistoryPast((past) => [...past.slice(-(MAX_HISTORY - 1)), prev]);
+          const nextLabel = customLabel || inferHistoryLabel(prev, next);
+          const now = Date.now();
+          setHistoryPast((past) => [
+            ...past.slice(-(MAX_HISTORY - 1)),
+            { id: uid('hist'), label: currentLabel, timestamp: currentTimestamp, state: prev },
+          ]);
           setHistoryFuture([]);
+          setCurrentLabel(nextLabel);
+          setCurrentTimestamp(now);
         }
         return next;
       });
       triggerSavePulse();
     },
-    [triggerSavePulse]
+    [triggerSavePulse, currentLabel, currentTimestamp]
   );
 
   const mutateLive = useCallback((updater: (prev: EditorState) => EditorState) => {
@@ -68,16 +122,26 @@ export function useEditorStore() {
   }, []);
 
   const pushSnapshot = useCallback(
-    (snapshot: EditorState) => {
-      setHistoryPast((past) => [...past.slice(-(MAX_HISTORY - 1)), snapshot]);
+    (snapshot: EditorState, label = 'Transform / Drag Edit') => {
+      const now = Date.now();
+      setHistoryPast((past) => [
+        ...past.slice(-(MAX_HISTORY - 1)),
+        { id: uid('hist'), label: currentLabel, timestamp: currentTimestamp, state: snapshot },
+      ]);
       setHistoryFuture([]);
+      setCurrentLabel(label);
+      setCurrentTimestamp(now);
       triggerSavePulse();
     },
-    [triggerSavePulse]
+    [triggerSavePulse, currentLabel, currentTimestamp]
   );
 
   const hydrateState = useCallback((loaded: EditorState) => {
     setState(loaded);
+    setHistoryPast([]);
+    setHistoryFuture([]);
+    setCurrentLabel(`Loaded "${loaded.projectName}"`);
+    setCurrentTimestamp(Date.now());
   }, []);
 
   const undo = useCallback(() => {
@@ -85,26 +149,88 @@ export function useEditorStore() {
       if (past.length === 0) return past;
       const previous = past[past.length - 1];
       setState((curr) => {
-        setHistoryFuture((f) => [curr, ...f.slice(0, MAX_HISTORY - 1)]);
-        return previous;
+        setHistoryFuture((f) => [
+          { id: uid('hist'), label: currentLabel, timestamp: currentTimestamp, state: curr },
+          ...f.slice(0, MAX_HISTORY - 1),
+        ]);
+        return previous.state;
       });
+      setCurrentLabel(previous.label);
+      setCurrentTimestamp(previous.timestamp);
       triggerSavePulse();
       return past.slice(0, -1);
     });
-  }, [triggerSavePulse]);
+  }, [triggerSavePulse, currentLabel, currentTimestamp]);
 
   const redo = useCallback(() => {
     setHistoryFuture((future) => {
       if (future.length === 0) return future;
       const next = future[0];
       setState((curr) => {
-        setHistoryPast((p) => [...p.slice(-(MAX_HISTORY - 1)), curr]);
-        return next;
+        setHistoryPast((p) => [
+          ...p.slice(-(MAX_HISTORY - 1)),
+          { id: uid('hist'), label: currentLabel, timestamp: currentTimestamp, state: curr },
+        ]);
+        return next.state;
       });
+      setCurrentLabel(next.label);
+      setCurrentTimestamp(next.timestamp);
       triggerSavePulse();
       return future.slice(1);
     });
-  }, [triggerSavePulse]);
+  }, [triggerSavePulse, currentLabel, currentTimestamp]);
+
+  const jumpToHistory = useCallback(
+    (targetIndex: number) => {
+      const currentEntry: HistorySnapshot = {
+        id: 'current',
+        label: currentLabel,
+        timestamp: currentTimestamp,
+        state,
+      };
+      const timeline = [...historyPast, currentEntry, ...historyFuture];
+      if (targetIndex < 0 || targetIndex >= timeline.length || targetIndex === historyPast.length) {
+        return;
+      }
+      const chosen = timeline[targetIndex];
+      setHistoryPast(timeline.slice(0, targetIndex));
+      setHistoryFuture(timeline.slice(targetIndex + 1));
+      setState(chosen.state);
+      setCurrentLabel(chosen.label);
+      setCurrentTimestamp(chosen.timestamp);
+      triggerSavePulse();
+    },
+    [historyPast, historyFuture, state, currentLabel, currentTimestamp, triggerSavePulse]
+  );
+
+  const historyEntries = useMemo<HistoryLogEntry[]>(() => {
+    const pastEntries: HistoryLogEntry[] = historyPast.map((h, i) => ({
+      id: h.id,
+      label: h.label,
+      timestamp: h.timestamp,
+      index: i,
+      isCurrent: false,
+      isFuture: false,
+    }));
+    const currentIdx = historyPast.length;
+    const currEntry: HistoryLogEntry = {
+      id: 'current-state',
+      label: currentLabel,
+      timestamp: currentTimestamp,
+      index: currentIdx,
+      isCurrent: true,
+      isFuture: false,
+    };
+    const futureEntries: HistoryLogEntry[] = historyFuture.map((h, i) => ({
+      id: h.id,
+      label: h.label,
+      timestamp: h.timestamp,
+      index: currentIdx + 1 + i,
+      isCurrent: false,
+      isFuture: true,
+    }));
+    return [...pastEntries, currEntry, ...futureEntries];
+  }, [historyPast, historyFuture, currentLabel, currentTimestamp]);
 
   const activeSequence = useMemo<Sequence>(() => {
     return (
@@ -1000,6 +1126,8 @@ export function useEditorStore() {
     saveStatus,
     canUndo: historyPast.length > 0,
     canRedo: historyFuture.length > 0,
+    historyEntries,
+    jumpToHistory,
     undo,
     redo,
     pushSnapshot,

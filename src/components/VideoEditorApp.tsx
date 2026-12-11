@@ -803,6 +803,11 @@ export function VideoEditorApp() {
         canUndo={canUndo}
         canRedo={canRedo}
         hasSelection={state.selectedClipIds.length > 0}
+        historyEntries={store.historyEntries}
+        onJumpToHistory={(idx) => {
+          store.jumpToHistory(idx);
+          showToast('Jumped to history snapshot');
+        }}
         showLeftPanel={!leftCollapsed}
         showInspector={showInspector}
         onRenameProject={store.setProjectName}

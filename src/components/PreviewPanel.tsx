@@ -2,9 +2,12 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   ChevronDown,
   Cpu,
+  Download,
   Frame,
+  Image as ImageIcon,
   Maximize2,
   Minimize2,
   Monitor,
@@ -16,6 +19,7 @@ import {
   SkipForward,
   StepBack,
   StepForward,
+  Trash2,
 } from 'lucide-react';
 import {
   EffectPresetId,
@@ -100,8 +104,13 @@ export function PreviewPanel({
   const [preferWebGPU, setPreferWebGPU] = useState(true);
   const [splitCompare, setSplitCompare] = useState(false);
   const [splitPosition, setSplitPosition] = useState(0.5);
+  const [stillGallery, setStillGallery] = useState<
+    { id: string; dataUrl: string; timecode: string; label: string }[]
+  >([]);
+  const [activeRefStillId, setActiveRefStillId] = useState<string | null>(null);
+  const [stillFlash, setStillFlash] = useState(false);
   const [showTransformGizmo, setShowTransformGizmo] = useState(true);
-  const [openMenu, setOpenMenu] = useState<'res' | 'guides' | 'aspect' | 'quality' | 'gpu' | null>(
+  const [openMenu, setOpenMenu] = useState<'res' | 'guides' | 'aspect' | 'quality' | 'gpu' | 'stills' | null>(
     null
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -766,6 +775,42 @@ export function PreviewPanel({
     );
   }, [inlineEditingText, activeSelectedTextClip, displayBox.width, displayBox.height]);
 
+  const activeRefStill = stillGallery.find((s) => s.id === activeRefStillId) || null;
+
+  const handleGrabStill = useCallback(() => {
+    const canvas = canvasRef.current;
+    const comp = compositorRef.current;
+    if (!canvas || !comp) return;
+    comp.render(canvas.width, canvas.height, seqRef.current, playbackClock.time, mediaMapRef.current, {
+      isPlaying: false,
+      safeGuides: false,
+      splitCompare: false,
+      splitPosition: 0.5,
+    });
+    let dataUrl = '';
+    try {
+      dataUrl = canvas.toDataURL('image/png');
+    } catch {
+      return;
+    }
+    if (!dataUrl || dataUrl.length < 100) return;
+    const tc = formatTimecode(playbackClock.time, sequence.fps);
+    const id = `still_${Date.now()}`;
+    setStillGallery((prev) => [
+      { id, dataUrl, timecode: tc, label: `Still ${prev.length + 1}` },
+      ...prev.slice(0, 11),
+    ]);
+    setStillFlash(true);
+    window.setTimeout(() => setStillFlash(false), 180);
+  }, [sequence.fps]);
+
+  const downloadStillPng = useCallback((still: { dataUrl: string; timecode: string; label: string }) => {
+    const a = document.createElement('a');
+    a.href = still.dataUrl;
+    a.download = `concat_${still.label.toLowerCase().replace(/\s+/g, '_')}_${still.timecode.replace(/:/g, '-')}.png`;
+    a.click();
+  }, []);
+
   return (
     <section className="studio-panel preview-panel" ref={panelRef}>
       {/* Top Preview Header */}
@@ -923,9 +968,144 @@ export function PreviewPanel({
           </button>
 
           <button
+            className="gpu-pill-btn"
+            style={{ padding: '0 6px' }}
+            title="Grab Still Frame (DaVinci Gallery Still & PNG Snapshot)"
+            onClick={handleGrabStill}
+          >
+            <Camera size={11.5} />
+          </button>
+
+          {stillGallery.length > 0 && (
+            <div style={{ position: 'relative' }}>
+              <button
+                className="gpu-pill-btn"
+                style={{
+                  padding: '0 6px',
+                  gap: 4,
+                  color: activeRefStill ? '#38bdf8' : undefined,
+                  borderColor: activeRefStill ? 'rgba(56, 189, 248, 0.45)' : undefined,
+                  background: activeRefStill ? 'rgba(14, 165, 233, 0.14)' : undefined,
+                }}
+                title="Still Gallery (Shot-Match Split Wipe & PNG Export)"
+                onClick={() => setOpenMenu(openMenu === 'stills' ? null : 'stills')}
+              >
+                <ImageIcon size={11} />
+                <span>{stillGallery.length}</span>
+              </button>
+              {openMenu === 'stills' && (
+                <div
+                  className="dropdown-menu align-right"
+                  style={{ width: 254, maxHeight: 330, padding: 6, display: 'flex', flexDirection: 'column', gap: 6 }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 4px' }}>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-primary)' }}>
+                      Gallery Stills
+                    </span>
+                    {activeRefStill && (
+                      <button
+                        type="button"
+                        className="anim-preset-chip"
+                        style={{ padding: '1px 6px', fontSize: 9.5 }}
+                        onClick={() => setActiveRefStillId(null)}
+                      >
+                        Exit Wipe
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {stillGallery.map((st) => {
+                      const isWiping = activeRefStillId === st.id;
+                      return (
+                        <div
+                          key={st.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            padding: 5,
+                            borderRadius: 6,
+                            border: isWiping ? '1px solid #38bdf8' : '1px solid var(--border-subtle)',
+                            background: isWiping ? 'rgba(56, 189, 248, 0.08)' : '#141416',
+                          }}
+                        >
+                          <img
+                            src={st.dataUrl}
+                            alt={st.label}
+                            style={{
+                              width: 56,
+                              height: 36,
+                              objectFit: 'cover',
+                              borderRadius: 4,
+                              background: '#000',
+                              flexShrink: 0,
+                              cursor: 'pointer',
+                            }}
+                            onClick={() => {
+                              setSplitCompare(false);
+                              setActiveRefStillId(isWiping ? null : st.id);
+                            }}
+                          />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-primary)' }}>{st.label}</div>
+                            <div style={{ fontSize: 9.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{st.timecode}</div>
+                          </div>
+                          <div style={{ display: 'flex', gap: 3 }}>
+                            <button
+                              type="button"
+                              className="anim-preset-chip"
+                              style={{
+                                padding: '2px 6px',
+                                fontSize: 9.5,
+                                color: isWiping ? '#38bdf8' : undefined,
+                                borderColor: isWiping ? '#38bdf8' : undefined,
+                              }}
+                              title="Split-Wipe Compare Still against Live Frame"
+                              onClick={() => {
+                                setSplitCompare(false);
+                                setActiveRefStillId(isWiping ? null : st.id);
+                              }}
+                            >
+                              {isWiping ? 'Live' : 'Wipe'}
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: 22, height: 22 }}
+                              title="Download PNG Snapshot"
+                              onClick={() => downloadStillPng(st)}
+                            >
+                              <Download size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: 22, height: 22 }}
+                              title="Delete Still"
+                              onClick={() => {
+                                if (activeRefStillId === st.id) setActiveRefStillId(null);
+                                setStillGallery((prev) => prev.filter((x) => x.id !== st.id));
+                              }}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <button
             className={`gpu-pill-btn ${splitCompare ? 'ab-active' : ''}`}
             title="Split-Screen Compare (Left: Original · Right: Graded)"
-            onClick={() => setSplitCompare((v) => !v)}
+            onClick={() => {
+              setActiveRefStillId(null);
+              setSplitCompare((v) => !v);
+            }}
           >
             A|B
           </button>
@@ -1018,6 +1198,137 @@ export function PreviewPanel({
             >
               Previewing: {EFFECT_PRESETS[hoverEffectPreset].label}
             </div>
+          )}
+
+          {/* Camera Shutter Flash Feedback */}
+          {stillFlash && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                background: 'rgba(255,255,255,0.45)',
+                pointerEvents: 'none',
+                zIndex: 40,
+              }}
+            />
+          )}
+
+          {/* DaVinci Resolve Reference Still Split-Wipe Overlay */}
+          {activeRefStill && !splitCompare && (
+            <>
+              <img
+                src={activeRefStill.dataUrl}
+                alt={activeRefStill.label}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'contain',
+                  pointerEvents: 'none',
+                  zIndex: 21,
+                  clipPath: `inset(0 ${(1 - splitPosition) * 100}% 0 0)`,
+                }}
+              />
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  bottom: 0,
+                  left: `${splitPosition * 100}%`,
+                  width: 1.5,
+                  background: '#38bdf8',
+                  pointerEvents: 'none',
+                  zIndex: 23,
+                }}
+              />
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 10,
+                  left: 10,
+                  zIndex: 23,
+                  padding: '2px 7px',
+                  borderRadius: 4,
+                  background: 'rgba(14, 165, 233, 0.88)',
+                  color: '#06121a',
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  letterSpacing: '0.04em',
+                  pointerEvents: 'none',
+                }}
+              >
+                STILL · {activeRefStill.timecode}
+              </div>
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 10,
+                  right: 10,
+                  zIndex: 23,
+                  padding: '2px 7px',
+                  borderRadius: 4,
+                  background: 'rgba(242, 242, 242, 0.9)',
+                  color: '#0a0a0a',
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  letterSpacing: '0.04em',
+                  pointerEvents: 'none',
+                }}
+              >
+                LIVE
+              </div>
+              <div
+                title="Drag to wipe Gallery Reference Still vs Live Frame"
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  bottom: 0,
+                  left: `${splitPosition * 100}%`,
+                  width: 18,
+                  transform: 'translateX(-50%)',
+                  cursor: 'ew-resize',
+                  zIndex: 24,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  const shell = e.currentTarget.parentElement;
+                  if (!shell) return;
+                  const rect = shell.getBoundingClientRect();
+                  const onMove = (ev: MouseEvent) => {
+                    setSplitPosition(clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0.05, 0.95));
+                  };
+                  const onUp = () => {
+                    window.removeEventListener('mousemove', onMove);
+                    window.removeEventListener('mouseup', onUp);
+                  };
+                  window.addEventListener('mousemove', onMove);
+                  window.addEventListener('mouseup', onUp);
+                }}
+              >
+                <div
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: '50%',
+                    background: '#38bdf8',
+                    color: '#06121a',
+                    fontSize: 9,
+                    fontWeight: 800,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    boxShadow: '0 2px 10px rgba(0,0,0,0.75)',
+                  }}
+                >
+                  ⇄
+                </div>
+              </div>
+            </>
           )}
 
           {/* Interactive Draggable A|B Split Wipe Handle */}

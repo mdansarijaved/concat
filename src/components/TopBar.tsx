@@ -4,10 +4,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Command,
+  History,
   LayoutGrid,
   SlidersHorizontal,
   Upload,
 } from 'lucide-react';
+import type { HistoryLogEntry } from '../hooks/useEditorStore';
 
 interface TopBarProps {
   projectName: string;
@@ -17,6 +19,8 @@ interface TopBarProps {
   safeGuides: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  historyEntries: HistoryLogEntry[];
+  onJumpToHistory: (index: number) => void;
   hasSelection: boolean;
   showLeftPanel: boolean;
   showInspector: boolean;
@@ -44,7 +48,7 @@ interface TopBarProps {
   onImportProjectJson: () => void;
 }
 
-type OpenMenu = 'file' | 'edit' | 'view' | 'layout' | 'settings' | null;
+type OpenMenu = 'file' | 'edit' | 'view' | 'history' | 'layout' | 'settings' | null;
 
 export function TopBar({
   projectName,
@@ -54,6 +58,8 @@ export function TopBar({
   safeGuides,
   canUndo,
   canRedo,
+  historyEntries,
+  onJumpToHistory,
   hasSelection,
   showLeftPanel,
   showInspector,
@@ -269,7 +275,7 @@ export function TopBar({
         </span>
       </div>
 
-      {/* Right: Quick Search ⌘K, Layout, Settings, Clean White Export CTA */}
+      {/* Right: Quick Search ⌘K, Photoshop History Stack, Layout, Settings, Clean White Export CTA */}
       <div className="top-bar-right">
         <button
           className="cmd-trigger-btn"
@@ -279,6 +285,97 @@ export function TopBar({
           <Command size={11} />
           <span>K</span>
         </button>
+
+        <div style={{ position: 'relative' }}>
+          <button
+            className={`icon-btn ${openMenu === 'history' ? 'active' : ''}`}
+            title={`Edit History (${historyEntries.length} states)`}
+            onClick={() => setOpenMenu(openMenu === 'history' ? null : 'history')}
+          >
+            <History size={14.5} />
+          </button>
+          {openMenu === 'history' && (
+            <div
+              className="dropdown-menu align-right"
+              style={{ width: 256, maxHeight: 320, display: 'flex', flexDirection: 'column', padding: 0 }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '8px 10px',
+                  borderBottom: '1px solid var(--border-subtle)',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <span>History Stack</span>
+                <span style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 500 }}>
+                  {historyEntries.length} {historyEntries.length === 1 ? 'step' : 'steps'}
+                </span>
+              </div>
+              <div style={{ overflowY: 'auto', padding: 4, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                {historyEntries.map((entry) => {
+                  const timeStr = new Date(entry.timestamp).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  });
+                  return (
+                    <button
+                      key={`${entry.id}-${entry.index}`}
+                      className="dropdown-item"
+                      style={{
+                        opacity: entry.isFuture ? 0.48 : 1,
+                        background: entry.isCurrent ? 'rgba(56, 189, 248, 0.12)' : undefined,
+                        color: entry.isCurrent ? '#38bdf8' : undefined,
+                        padding: '5px 8px',
+                      }}
+                      onClick={() => {
+                        onJumpToHistory(entry.index);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          minWidth: 0,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: '50%',
+                            flexShrink: 0,
+                            background: entry.isCurrent
+                              ? '#38bdf8'
+                              : entry.isFuture
+                              ? 'rgba(255,255,255,0.2)'
+                              : 'rgba(255,255,255,0.45)',
+                          }}
+                        />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {entry.label}
+                        </span>
+                      </span>
+                      <span className="dropdown-shortcut" style={{ fontSize: 9.5 }}>
+                        {timeStr}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
 
         <div style={{ position: 'relative' }}>
           <button
