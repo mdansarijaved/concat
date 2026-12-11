@@ -1033,7 +1033,19 @@ export function useEditorStore() {
               duration: 11.8,
               trimStart: 0,
               sourceDuration: 11.8,
-              audio: { volume: 100, fadeIn: 0.2, fadeOut: 0.4, muted: false, speed: 1 },
+              audio: { volume: 100, fadeIn: 0.2, fadeOut: 0.15, muted: false, speed: 1 },
+            },
+            {
+              id: uid('clip'),
+              trackId: audTrack,
+              type: 'audio',
+              name: 'speech-chatterbox_bria-outro.wav',
+              mediaId: 'media-speech-2',
+              startTime: 11.8,
+              duration: 3.2,
+              trimStart: 0,
+              sourceDuration: 5.0,
+              audio: { volume: 100, fadeIn: 0.1, fadeOut: 0.35, muted: false, speed: 1 },
             },
           ];
         } else if (templateId === 'vertical') {
@@ -1076,6 +1088,18 @@ export function useEditorStore() {
               sourceDuration: 22,
               transform: { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 },
             },
+            {
+              id: uid('clip'),
+              trackId: audTrack,
+              type: 'audio',
+              name: 'speech-chatterbox_bria-1790259824207.wav',
+              mediaId: 'media-speech-1',
+              startTime: 0,
+              duration: 10,
+              trimStart: 0,
+              sourceDuration: 11.8,
+              audio: { volume: 100, fadeIn: 0.15, fadeOut: 0.3, muted: false, speed: 1 },
+            },
           ];
         } else {
           clips = [
@@ -1114,6 +1138,18 @@ export function useEditorStore() {
               trimStart: 0,
               sourceDuration: 55,
               transform: { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 },
+            },
+            {
+              id: uid('clip'),
+              trackId: audTrack,
+              type: 'audio',
+              name: 'speech-chatterbox_bria-1790259824207.wav',
+              mediaId: 'media-speech-1',
+              startTime: 0,
+              duration: 10,
+              trimStart: 0,
+              sourceDuration: 11.8,
+              audio: { volume: 95, fadeIn: 0.2, fadeOut: 0.35, muted: false, speed: 1 },
             },
           ];
         }

@@ -559,6 +559,9 @@ class TimelineAudioEngine {
           filter.frequency.value = 340;
 
           const wave = media.waveform;
+          if (when > 0.005) {
+            gain.gain.setValueAtTime(0.0001, 0);
+          }
           if (wave && wave.length >= 2) {
             const startRatio = clamp(offsetInClip / Math.max(0.1, clip.duration), 0, 0.99);
             const endRatio = clamp((offsetInClip + dur) / Math.max(0.1, clip.duration), startRatio + 0.01, 1);
@@ -567,9 +570,12 @@ class TimelineAudioEngine {
             for (let k = 0; k < curveCount; k++) {
               const r = startRatio + (k / Math.max(1, curveCount - 1)) * (endRatio - startRatio);
               const amp = wave[Math.min(wave.length - 1, Math.floor(r * wave.length))] ?? 0.3;
-              curve[k] = clamp(amp * baseVol * 0.055, 0.0001, 0.14);
+              const edgeFade =
+                k === 0 || k === curveCount - 1 ? 0.15 : 1;
+              curve[k] = clamp(amp * baseVol * 0.055 * edgeFade, 0.0001, 0.14);
             }
-            gain.gain.setValueAtTime(curve[0], when);
+            // Do NOT schedule setValueAtTime at the exact same timestamp `when` as setValueCurveAtTime
+            // (Web Audio throws NotSupportedError on overlapping automation events when `when > 0`!)
             gain.gain.setValueCurveAtTime(curve, when, dur);
           } else {
             gain.gain.setValueAtTime(clamp(baseVol * 0.03, 0.0001, 0.1), when);

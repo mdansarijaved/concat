@@ -112,6 +112,7 @@ export function PreviewPanel({
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
   const [quality, setQuality] = useState<QualityMode>('Half');
   const [preferWebGPU, setPreferWebGPU] = useState(true);
+  const [compositorEpoch, setCompositorEpoch] = useState(0);
   const [splitCompare, setSplitCompare] = useState(false);
   const [splitPosition, setSplitPosition] = useState(0.5);
   const [stillGallery, setStillGallery] = useState<
@@ -339,7 +340,13 @@ export function PreviewPanel({
     const comp = new HybridCompositor(canvas);
     compositorRef.current = comp;
 
-    comp.init(preferWebGPU).then(({ backend, adapterName }) => {
+    comp
+      .init(preferWebGPU, () => {
+        if (!cancelled) {
+          setCompositorEpoch((e) => e + 1);
+        }
+      })
+      .then(({ backend, adapterName }) => {
       if (cancelled) {
         comp.dispose();
         return;
@@ -360,7 +367,7 @@ export function PreviewPanel({
       comp.dispose();
       compositorRef.current = null;
     };
-  }, [preferWebGPU, getRenderResolution, renderNow]);
+  }, [preferWebGPU, compositorEpoch, getRenderResolution, renderNow]);
 
   // Subscribe directly to the 60fps playback clock
   useEffect(() => {
@@ -431,6 +438,21 @@ export function PreviewPanel({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  // Repaint WebGPU swapchain immediately when returning to the studio tab (prevents blank/white macOS Metal frame)
+  useEffect(() => {
+    const onRestore = () => {
+      if (document.visibilityState === 'visible') {
+        renderNow(playbackClock.time, playbackClock.isPlaying);
+      }
+    };
+    document.addEventListener('visibilitychange', onRestore);
+    window.addEventListener('focus', onRestore);
+    return () => {
+      document.removeEventListener('visibilitychange', onRestore);
+      window.removeEventListener('focus', onRestore);
+    };
+  }, [renderNow]);
 
   // Close popovers on outside click
   useEffect(() => {

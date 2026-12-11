@@ -773,6 +773,8 @@ export class HybridCompositor {
   // Tier 1: WebGPU
   private device: GPUDevice | null = null;
   private gpuCtx: GPUCanvasContext | null = null;
+  private swapFormat: GPUTextureFormat = 'bgra8unorm';
+  private onDeviceLostCb: (() => void) | null = null;
   private sampler: GPUSampler | null = null;
   private layer2DModule: GPUShaderModule | null = null;
   private layerExtModule: GPUShaderModule | null = null;
@@ -820,7 +822,11 @@ export class HybridCompositor {
     return this.adapterName;
   }
 
-  async init(preferGPU = true): Promise<{ backend: RenderBackend; adapterName: string }> {
+  async init(
+    preferGPU = true,
+    onDeviceLost?: () => void
+  ): Promise<{ backend: RenderBackend; adapterName: string }> {
+    this.onDeviceLostCb = onDeviceLost ?? null;
     if (preferGPU && typeof navigator !== 'undefined' && navigator.gpu) {
       try {
         const adapter = await navigator.gpu.requestAdapter({
@@ -831,10 +837,11 @@ export class HybridCompositor {
           const gpuCtx = this.canvas.getContext('webgpu') as unknown as GPUCanvasContext | null;
           if (gpuCtx && !this.disposed) {
             const format = navigator.gpu.getPreferredCanvasFormat();
+            this.swapFormat = format;
             gpuCtx.configure({
               device,
               format,
-              alphaMode: 'premultiplied',
+              alphaMode: 'opaque',
             });
 
             this.device = device;
@@ -851,9 +858,17 @@ export class HybridCompositor {
             (
               device as unknown as {
                 addEventListener?: (e: string, cb: (ev: { error?: { message?: string } }) => void) => void;
+                lost?: Promise<{ reason?: string; message?: string }>;
               }
             ).addEventListener?.('uncapturederror', (ev) => {
               console.error('[WebGPU Error]', ev.error?.message || ev);
+            });
+            device.lost?.then((lostInfo) => {
+              if (!this.disposed && lostInfo.reason !== 'destroyed') {
+                this.device = null;
+                this.gpuCtx = null;
+                this.onDeviceLostCb?.();
+              }
             });
             this.initialized = true;
             return { backend: this.backend, adapterName: this.adapterName };
@@ -1210,10 +1225,12 @@ export class HybridCompositor {
   ): number {
     if (!this.initialized || this.disposed) return 0;
     const t0 = performance.now();
+    const safeW = Math.max(2, Math.round(width));
+    const safeH = Math.max(2, Math.round(height));
 
-    if (this.canvas.width !== width || this.canvas.height !== height) {
-      this.canvas.width = width;
-      this.canvas.height = height;
+    if (this.canvas.width !== safeW || this.canvas.height !== safeH) {
+      this.canvas.width = safeW;
+      this.canvas.height = safeH;
     }
 
     const visibleTrackIds = new Set(sequence.tracks.filter((t) => !t.hidden).map((t) => t.id));
@@ -1240,9 +1257,9 @@ export class HybridCompositor {
       this.gradeUniformBuf &&
       this.curveLutTexture
     ) {
-      this.renderWebGPU(width, height, sequence, currentTime, mediaMap, grade, options);
+      this.renderWebGPU(safeW, safeH, sequence, currentTime, mediaMap, grade, options);
     } else if (this.backend === 'webgl2' && this.webgl2) {
-      this.webgl2.render(width, height, sequence, currentTime, mediaMap, grade, options);
+      this.webgl2.render(safeW, safeH, sequence, currentTime, mediaMap, grade, options);
     } else {
       if (!this.ctx2d) this.ctx2d = this.canvas.getContext('2d', { alpha: false });
       if (this.ctx2d) {
@@ -1257,7 +1274,7 @@ export class HybridCompositor {
             };
           }),
         };
-        renderCanvas2DFrame(this.ctx2d, width, height, evaluatedSeq, currentTime, mediaMap, options);
+        renderCanvas2DFrame(this.ctx2d, safeW, safeH, evaluatedSeq, currentTime, mediaMap, options);
       }
     }
 
@@ -1533,7 +1550,22 @@ export class HybridCompositor {
     gs.set(grade.hslBands, 44);
     device.queue.writeBuffer(this.gradeUniformBuf!, 0, gs);
 
-    const swapView = gpuCtx.getCurrentTexture().createView();
+    let swapView: GPUTextureView;
+    try {
+      swapView = gpuCtx.getCurrentTexture().createView();
+    } catch {
+      try {
+        gpuCtx.configure({
+          device,
+          format: this.swapFormat,
+          alphaMode: 'opaque',
+        });
+        swapView = gpuCtx.getCurrentTexture().createView();
+      } catch {
+        this.onDeviceLostCb?.();
+        return;
+      }
+    }
     const finalPass = encoder.beginRenderPass({
       colorAttachments: [
         {
