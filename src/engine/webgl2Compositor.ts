@@ -942,7 +942,7 @@ export class WebGL2Compositor {
     currentTime: number,
     mediaMap: Map<string, MediaItem>,
     grade: AggregatedGrade,
-    options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean; splitPosition?: number }
+    options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean; splitPosition?: number; exactSeek?: boolean; skipVideoSync?: boolean }
   ) {
     const gl = this.gl;
     this.ensureSceneFbo(width, height);
@@ -994,7 +994,9 @@ export class WebGL2Compositor {
 
       let uploaded: CachedGLTex | null = null;
       if (loaded.kind === 'video' && loaded.videoEl) {
-        mediaCache.syncVideoElement(loaded.videoEl, sourceTime, Boolean(options?.isPlaying), speed);
+        if (!options?.skipVideoSync) {
+          mediaCache.syncVideoElement(loaded.videoEl, sourceTime, Boolean(options?.isPlaying), speed, Boolean(options?.exactSeek));
+        }
         if (loaded.videoEl.readyState >= 2) {
           uploaded = this.uploadMediaSource(media.id, loaded.videoEl, true);
         } else if (loaded.fallbackImageEl && loaded.fallbackImageEl.complete) {

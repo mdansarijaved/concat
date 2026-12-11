@@ -108,12 +108,13 @@ class MediaCacheManager {
   }
 
   // Hardware-friendly video sync: lets hardware decoder play continuously when playing,
-  // and cleanly seeks without thrashing when scrubbing or paused!
+  // and cleanly seeks without thrashing when scrubbing or paused (or exact 2ms seek during offline export)!
   syncVideoElement(
     video: HTMLVideoElement,
     targetTime: number,
     isPlaying: boolean,
-    playbackRate = 1
+    playbackRate = 1,
+    exactSeek = false
   ) {
     if (video.readyState < 1) return;
     const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 60;
@@ -147,7 +148,8 @@ class MediaCacheManager {
       if (!video.paused) {
         video.pause();
       }
-      if (Math.abs(video.currentTime - safeTarget) > 0.035 && !video.seeking) {
+      const threshold = exactSeek ? 0.002 : 0.035;
+      if (Math.abs(video.currentTime - safeTarget) > threshold && !video.seeking) {
         try {
           video.currentTime = safeTarget;
         } catch {
@@ -155,6 +157,72 @@ class MediaCacheManager {
         }
       }
     }
+  }
+
+  /** Pre-warms a video element so readyState >= 2 and initial frame is decoded before export starts. */
+  async ensureVideoReady(
+    item: MediaItem,
+    initialTime = 0,
+    timeoutMs = 8000
+  ): Promise<HTMLVideoElement | undefined> {
+    const loaded = this.get(item);
+    const v = loaded?.videoEl;
+    if (!v) return undefined;
+
+    if (v.readyState < 2) {
+      try {
+        v.load();
+      } catch {
+        // ignore if already loading
+      }
+      await new Promise<void>((resolve) => {
+        if (v.readyState >= 2) {
+          resolve();
+          return;
+        }
+        let timer = 0;
+        const finish = () => {
+          window.clearTimeout(timer);
+          v.removeEventListener('canplay', finish);
+          v.removeEventListener('loadeddata', finish);
+          v.removeEventListener('error', finish);
+          resolve();
+        };
+        v.addEventListener('canplay', finish, { once: true });
+        v.addEventListener('loadeddata', finish, { once: true });
+        v.addEventListener('error', finish, { once: true });
+        timer = window.setTimeout(finish, timeoutMs);
+      });
+    }
+
+    if (v.readyState >= 1) {
+      if (!v.paused) v.pause();
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 60;
+      const safeTarget = Math.min(Math.max(0, initialTime), Math.max(0.01, dur - 0.03));
+      if (Math.abs(v.currentTime - safeTarget) > 0.004 || v.seeking) {
+        await new Promise<void>((resolve) => {
+          let timer = 0;
+          const finish = () => {
+            window.clearTimeout(timer);
+            v.removeEventListener('seeked', finish);
+            v.removeEventListener('error', finish);
+            resolve();
+          };
+          v.addEventListener('seeked', finish, { once: true });
+          v.addEventListener('error', finish, { once: true });
+          timer = window.setTimeout(finish, 3000);
+          if (!v.seeking) {
+            try {
+              v.currentTime = safeTarget;
+            } catch {
+              finish();
+            }
+          }
+        });
+      }
+    }
+
+    return v;
   }
 
   pauseAllVideos() {

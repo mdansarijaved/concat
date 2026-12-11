@@ -439,10 +439,10 @@ class TimelineAudioEngine {
     startTime: number,
     endTime: number,
     mediaMap: Map<string, MediaItem>
-  ): AudioBufferSourceNode[] {
+  ): AudioScheduledSourceNode[] {
     const trackMap = new Map(sequence.tracks.map((t) => [t.id, t]));
     const hasSoloTrack = sequence.tracks.some((t) => Boolean(t.solo));
-    const sources: AudioBufferSourceNode[] = [];
+    const sources: AudioScheduledSourceNode[] = [];
 
     for (const clip of sequence.clips) {
       const trk = trackMap.get(clip.trackId);
@@ -459,62 +459,128 @@ class TimelineAudioEngine {
       if (clipEnd <= startTime || clip.startTime >= endTime) continue;
       const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
       if (!media) continue;
-      const buffer = mediaCache.getAudioBuffer(media.id);
-      if (!buffer) continue;
 
-      const src = ctx.createBufferSource();
-      src.buffer = buffer;
-      src.playbackRate.value = clamp(clip.audio?.speed ?? 1, 0.25, 4);
-
-      const eq = clip.audio?.eq;
-      const low = ctx.createBiquadFilter();
-      low.type = 'lowshelf';
-      low.frequency.value = 180;
-      low.gain.value = eq?.low ?? 0;
-
-      const mid = ctx.createBiquadFilter();
-      mid.type = 'peaking';
-      mid.frequency.value = 1200;
-      mid.Q.value = 1.0;
-      mid.gain.value = eq?.mid ?? 0;
-
-      const high = ctx.createBiquadFilter();
-      high.type = 'highshelf';
-      high.frequency.value = 6000;
-      high.gain.value = eq?.high ?? 0;
-
-      const gain = ctx.createGain();
       const trackLinear = this.dbToLinear(trk?.gainDb ?? 0) * this.dbToLinear(this.masterGainDb);
-      gain.gain.value = clamp(((clip.audio?.volume ?? 100) / 100) * trackLinear, 0, 3);
-      const totalPan = clamp((trk?.pan ?? 0) + (clip.audio?.pan ?? 0), -1, 1);
-
-      src.connect(low);
-      low.connect(mid);
-      mid.connect(high);
-      if (eq?.compressor) {
-        const comp = ctx.createDynamicsCompressor();
-        comp.threshold.value = -18;
-        comp.ratio.value = 4;
-        high.connect(comp);
-        comp.connect(gain);
-      } else {
-        high.connect(gain);
-      }
-
-      if (typeof ctx.createStereoPanner === 'function' && Math.abs(totalPan) > 0.005) {
-        const panner = ctx.createStereoPanner();
-        panner.pan.value = totalPan;
-        gain.connect(panner);
-        panner.connect(dest);
-      } else {
-        gain.connect(dest);
-      }
+      const baseVol = clamp(((clip.audio?.volume ?? 100) / 100) * trackLinear, 0, 3);
+      if (baseVol <= 0.0005) continue;
 
       const when = ctx.currentTime + Math.max(0, clip.startTime - startTime);
-      const offset = Math.max(0, startTime - clip.startTime);
-      const dur = Math.min(clipEnd, endTime) - Math.max(clip.startTime, startTime);
-      src.start(when, clamp(clip.trimStart + offset, 0, Math.max(0.01, buffer.duration - 0.01)), Math.max(0.01, dur));
-      sources.push(src);
+      const offsetInClip = Math.max(0, startTime - clip.startTime);
+      const dur = Math.max(0.01, Math.min(clipEnd, endTime) - Math.max(clip.startTime, startTime));
+      const speed = clamp(clip.audio?.speed ?? 1, 0.25, 4);
+
+      const buffer = mediaCache.getAudioBuffer(media.id);
+      if (buffer) {
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.playbackRate.value = speed;
+
+        const eq = clip.audio?.eq;
+        const low = ctx.createBiquadFilter();
+        low.type = 'lowshelf';
+        low.frequency.value = 180;
+        low.gain.value = eq?.low ?? 0;
+
+        const mid = ctx.createBiquadFilter();
+        mid.type = 'peaking';
+        mid.frequency.value = 1200;
+        mid.Q.value = 1.0;
+        mid.gain.value = eq?.mid ?? 0;
+
+        const high = ctx.createBiquadFilter();
+        high.type = 'highshelf';
+        high.frequency.value = 6000;
+        high.gain.value = eq?.high ?? 0;
+
+        const gain = ctx.createGain();
+        const fadeIn = clip.audio?.fadeIn ?? 0;
+        const fadeOut = clip.audio?.fadeOut ?? 0;
+        if (fadeIn > 0.02 && offsetInClip < fadeIn) {
+          gain.gain.setValueAtTime(0.001, when);
+          gain.gain.linearRampToValueAtTime(baseVol, when + Math.min(dur, fadeIn - offsetInClip));
+        } else {
+          gain.gain.setValueAtTime(baseVol, when);
+        }
+        if (fadeOut > 0.02 && dur > 0.05) {
+          const fadeOutStart = Math.max(when, when + dur - fadeOut);
+          gain.gain.setValueAtTime(baseVol, fadeOutStart);
+          gain.gain.linearRampToValueAtTime(0.001, when + dur);
+        }
+
+        const totalPan = clamp((trk?.pan ?? 0) + (clip.audio?.pan ?? 0), -1, 1);
+
+        src.connect(low);
+        low.connect(mid);
+        mid.connect(high);
+        if (eq?.compressor) {
+          const comp = ctx.createDynamicsCompressor();
+          comp.threshold.value = -18;
+          comp.ratio.value = 4;
+          high.connect(comp);
+          comp.connect(gain);
+        } else {
+          high.connect(gain);
+        }
+
+        if (typeof ctx.createStereoPanner === 'function' && Math.abs(totalPan) > 0.005) {
+          const panner = ctx.createStereoPanner();
+          panner.pan.value = totalPan;
+          gain.connect(panner);
+          panner.connect(dest);
+        } else {
+          gain.connect(dest);
+        }
+
+        try {
+          const bufOffset = clamp(
+            clip.trimStart + offsetInClip * speed,
+            0,
+            Math.max(0.01, buffer.duration - 0.01)
+          );
+          src.start(when, bufOffset);
+          src.stop(when + dur);
+          sources.push(src);
+        } catch {
+          // ignore bounds error
+        }
+      } else if (clip.type === 'audio') {
+        // Synthesize studio cadence tone matching live demo playback for built-in caption speech clips
+        try {
+          const osc = ctx.createOscillator();
+          const filter = ctx.createBiquadFilter();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.value = 174;
+          filter.type = 'lowpass';
+          filter.frequency.value = 340;
+
+          const wave = media.waveform;
+          if (wave && wave.length >= 2) {
+            const startRatio = clamp(offsetInClip / Math.max(0.1, clip.duration), 0, 0.99);
+            const endRatio = clamp((offsetInClip + dur) / Math.max(0.1, clip.duration), startRatio + 0.01, 1);
+            const curveCount = Math.max(2, Math.min(256, Math.round(dur * 16)));
+            const curve = new Float32Array(curveCount);
+            for (let k = 0; k < curveCount; k++) {
+              const r = startRatio + (k / Math.max(1, curveCount - 1)) * (endRatio - startRatio);
+              const amp = wave[Math.min(wave.length - 1, Math.floor(r * wave.length))] ?? 0.3;
+              curve[k] = clamp(amp * baseVol * 0.055, 0.0001, 0.14);
+            }
+            gain.gain.setValueAtTime(curve[0], when);
+            gain.gain.setValueCurveAtTime(curve, when, dur);
+          } else {
+            gain.gain.setValueAtTime(clamp(baseVol * 0.03, 0.0001, 0.1), when);
+          }
+
+          osc.connect(filter);
+          filter.connect(gain);
+          gain.connect(dest);
+          osc.start(when);
+          osc.stop(when + dur);
+          sources.push(osc);
+        } catch {
+          // ignore
+        }
+      }
     }
 
     return sources;

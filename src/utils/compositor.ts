@@ -167,7 +167,7 @@ export function renderCompositeFrame(
   sequence: Sequence,
   currentTime: number,
   mediaMap: Map<string, MediaItem>,
-  options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean; splitPosition?: number }
+  options?: { isPlaying?: boolean; safeGuides?: boolean; splitCompare?: boolean; splitPosition?: number; exactSeek?: boolean; skipVideoSync?: boolean }
 ) {
   if (options?.splitCompare) {
     const splitX = Math.round(width * clamp(options.splitPosition ?? 0.5, 0.02, 0.98));
@@ -254,7 +254,9 @@ export function renderCompositeFrame(
 
     if (loaded.kind === 'video' && loaded.videoEl) {
       const v = loaded.videoEl;
-      mediaCache.syncVideoElement(v, sourceTime, Boolean(options?.isPlaying), speed);
+      if (!options?.skipVideoSync) {
+        mediaCache.syncVideoElement(v, sourceTime, Boolean(options?.isPlaying), speed, Boolean(options?.exactSeek));
+      }
       if (v.readyState >= 2) {
         sourceEl = v;
         srcW = v.videoWidth || 1920;
