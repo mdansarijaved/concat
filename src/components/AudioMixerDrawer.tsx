@@ -122,23 +122,23 @@ export function AudioMixerDrawer({
           justifyContent: 'space-between',
           padding: '5px 10px',
           borderBottom: '1px solid var(--border-subtle)',
-          background: '#131316',
+          background: '#141416',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span
             style={{
-              fontSize: 10.5,
-              fontWeight: 700,
-              letterSpacing: '0.04em',
-              textTransform: 'uppercase',
-              color: '#34d399',
+              fontSize: 11.5,
+              fontWeight: 600,
+              letterSpacing: '-0.01em',
+              color: '#e6e6ea',
             }}
           >
             Audio Track Mixer
           </span>
+          <span style={{ width: 1, height: 11, background: 'var(--border-subtle)' }} />
           <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-            {mixerTracks.length} {mixerTracks.length === 1 ? 'bus' : 'buses'} · Per-Track Analyser · Zero-Latency Live Mix
+            {mixerTracks.length} {mixerTracks.length === 1 ? 'bus' : 'buses'} · Stereo Master
           </span>
         </div>
 
@@ -187,11 +187,13 @@ export function AudioMixerDrawer({
                 <span
                   style={{
                     fontSize: 9.5,
-                    fontWeight: 700,
-                    padding: '1px 4px',
+                    fontWeight: 600,
+                    fontFamily: 'var(--font-mono)',
+                    padding: '1px 5px',
                     borderRadius: 3,
-                    background: track.type === 'audio' ? 'rgba(52, 211, 153, 0.14)' : 'rgba(230, 75, 60, 0.16)',
-                    color: track.type === 'audio' ? '#34d399' : '#f26353',
+                    background: '#222227',
+                    borderLeft: track.type === 'audio' ? '2px solid #2b8c6a' : '2px solid #3d77a8',
+                    color: '#d4d4dc',
                   }}
                 >
                   {track.type === 'audio' ? `A${idx + 1}` : `V${idx + 1}`}
@@ -308,18 +310,19 @@ export function AudioMixerDrawer({
             marginLeft: 'auto',
             width: 138,
             flexShrink: 0,
-            background: '#17171c',
-            border: '1px solid rgba(230, 75, 60, 0.38)',
+            background: '#17171b',
+            border: '1px solid var(--border-subtle)',
+            borderTop: '2px solid #e64b3c',
             borderRadius: 6,
-            padding: '7px 9px',
+            padding: '6px 9px 7px',
             display: 'flex',
             flexDirection: 'column',
             gap: 6,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.05em', color: '#f26353' }}>
-              MASTER BUS
+            <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '-0.01em', color: '#e6e6ea' }}>
+              Master Bus
             </span>
             <button
               type="button"

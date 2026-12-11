@@ -329,8 +329,8 @@ export function TopBar({
                       className="dropdown-item"
                       style={{
                         opacity: entry.isFuture ? 0.48 : 1,
-                        background: entry.isCurrent ? 'rgba(230, 75, 60, 0.14)' : undefined,
-                        color: entry.isCurrent ? '#f26353' : undefined,
+                        background: entry.isCurrent ? '#232328' : undefined,
+                        color: entry.isCurrent ? '#f2f2f5' : undefined,
                         padding: '5px 8px',
                       }}
                       onClick={() => {

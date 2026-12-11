@@ -298,37 +298,41 @@ export function KeyframeGraphDrawer({
           justifyContent: 'space-between',
           padding: '5px 10px',
           borderBottom: '1px solid var(--border-subtle)',
-          background: '#131316',
+          background: '#141416',
           gap: 10,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
           <span
             style={{
-              fontSize: 10.5,
-              fontWeight: 700,
-              letterSpacing: '0.04em',
-              textTransform: 'uppercase',
-              color: '#f26353',
+              fontSize: 11.5,
+              fontWeight: 600,
+              letterSpacing: '-0.01em',
+              color: '#e6e6ea',
             }}
           >
             Graph Editor
           </span>
+          <span style={{ width: 1, height: 11, background: 'var(--border-subtle)' }} />
           {clip ? (
             <span
               style={{
                 fontSize: 11,
+                fontWeight: 400,
                 color: 'var(--text-secondary)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
               }}
             >
-              {clip.name} · {keyframes.length} {keyframes.length === 1 ? 'keyframe' : 'keyframes'}
+              {clip.name}
+              <span style={{ color: 'var(--text-muted)', marginLeft: 6, fontFamily: 'var(--font-mono)', fontSize: 10 }}>
+                {keyframes.length} {keyframes.length === 1 ? 'key' : 'keys'}
+              </span>
             </span>
           ) : (
             <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              Select any clip on the timeline to edit curves
+              Select a clip to edit animation curves
             </span>
           )}
         </div>
@@ -336,7 +340,7 @@ export function KeyframeGraphDrawer({
         {/* Easing Curve Presets for Selected Keyframe */}
         {clip && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <span style={{ fontSize: 10, color: 'var(--text-muted)', marginRight: 2 }}>Easing:</span>
+            <span style={{ fontSize: 10.5, color: 'var(--text-muted)', marginRight: 2 }}>Curve</span>
             {EASING_OPTIONS.map((opt) => {
               const active = selectedKf?.easing === opt.id;
               return (
@@ -347,16 +351,16 @@ export function KeyframeGraphDrawer({
                   className="anim-preset-chip"
                   style={{
                     padding: '2px 7px',
-                    fontSize: 10,
-                    opacity: selectedKf ? 1 : 0.45,
-                    borderColor: active ? '#e64b3c' : undefined,
-                    color: active ? '#f26353' : undefined,
-                    background: active ? 'rgba(230, 75, 60, 0.14)' : undefined,
+                    fontSize: 10.5,
+                    opacity: selectedKf ? 1 : 0.42,
+                    borderColor: active ? '#44444d' : undefined,
+                    color: active ? '#f2f2f5' : undefined,
+                    background: active ? '#26262b' : undefined,
                   }}
                   title={`Set incoming segment easing to ${opt.label}`}
                   onClick={() => selectedKf && setKeyframeEasing(selectedKf.id, opt.id)}
                 >
-                  <svg width="14" height="12" viewBox="0 0 16 14" style={{ flexShrink: 0 }}>
+                  <svg width="13" height="11" viewBox="0 0 16 14" style={{ flexShrink: 0, color: active ? '#e64b3c' : 'currentColor' }}>
                     <path d={opt.path} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
                   </svg>
                   <span>{opt.label}</span>
@@ -431,24 +435,26 @@ export function KeyframeGraphDrawer({
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    padding: '4px 7px',
-                    borderRadius: 5,
-                    border: isSelected ? '1px solid rgba(230, 75, 60, 0.5)' : '1px solid transparent',
-                    background: isSelected ? 'rgba(230, 75, 60, 0.12)' : 'transparent',
-                    color: isSelected ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    padding: '5px 8px',
+                    borderRadius: 3,
+                    border: 'none',
+                    borderLeft: isSelected ? '2px solid #e64b3c' : '2px solid transparent',
+                    background: isSelected ? '#212125' : 'transparent',
+                    color: isSelected ? '#f2f2f5' : 'var(--text-secondary)',
                     fontSize: 11,
+                    fontWeight: isSelected ? 500 : 400,
                     cursor: 'pointer',
                     textAlign: 'left',
                   }}
                 >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
                     <span
                       style={{
-                        width: 7,
-                        height: 7,
+                        width: 6,
+                        height: 6,
                         borderRadius: '50%',
                         background: p.color,
-                        opacity: count > 0 || isSelected ? 1 : 0.4,
+                        opacity: count > 0 || isSelected ? 0.95 : 0.35,
                       }}
                     />
                     {p.label}

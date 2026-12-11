@@ -1003,8 +1003,8 @@ export function PreviewPanel({
             style={{
               padding: '0 6px',
               color: showTransformGizmo ? '#f26353' : undefined,
-              borderColor: showTransformGizmo ? 'rgba(230, 75, 60, 0.45)' : undefined,
-              background: showTransformGizmo ? 'rgba(230, 75, 60, 0.14)' : undefined,
+              borderColor: showTransformGizmo ? '#3c3c44' : undefined,
+              background: showTransformGizmo ? '#25252a' : undefined,
             }}
             title="Toggle On-Canvas Video Transform Handles"
             onClick={() => setShowTransformGizmo((v) => !v)}
@@ -1029,8 +1029,8 @@ export function PreviewPanel({
                   padding: '0 6px',
                   gap: 4,
                   color: activeRefStill ? '#f26353' : undefined,
-                  borderColor: activeRefStill ? 'rgba(230, 75, 60, 0.48)' : undefined,
-                  background: activeRefStill ? 'rgba(230, 75, 60, 0.15)' : undefined,
+                  borderColor: activeRefStill ? '#3c3c44' : undefined,
+                  background: activeRefStill ? '#25252a' : undefined,
                 }}
                 title="Still Gallery (Shot-Match Split Wipe & PNG Export)"
                 onClick={() => setOpenMenu(openMenu === 'stills' ? null : 'stills')}
