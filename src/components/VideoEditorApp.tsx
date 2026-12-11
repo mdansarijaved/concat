@@ -90,8 +90,31 @@ export function VideoEditorApp() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
   }, []);
 
-  // Hydrate persisted project once on mount (while keeping default ProjectOne clean on first load)
+  // Hydrate persisted project OR same-origin ?project=/... deep-link on mount
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const projectUrl = params.get('project');
+    if (projectUrl && projectUrl.startsWith('/') && !projectUrl.startsWith('//')) {
+      fetch(projectUrl)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((parsed) => {
+          if (parsed && Array.isArray(parsed.sequences) && Array.isArray(parsed.mediaLibrary)) {
+            store.hydrateState(parsed);
+            hydratedRef.current = true;
+            playbackClock.seek(4.35, true);
+            showToast(`Loaded project: ${parsed.projectName || 'Studio Project'}`);
+          } else {
+            hydratedRef.current = true;
+            playbackClock.seek(10.1, true);
+          }
+        })
+        .catch(() => {
+          hydratedRef.current = true;
+          playbackClock.seek(10.1, true);
+        });
+      return;
+    }
+
     const saved = loadProjectFromStorage();
     if (saved) {
       store.hydrateState(saved);

@@ -26,5 +26,7 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# Local user test clip
+# Local user test clips & personal exports
 public/media/IMG_3726.mov
+public/media/spiti/
+exports/

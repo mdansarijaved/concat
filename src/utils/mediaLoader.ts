@@ -14,6 +14,7 @@ export interface LoadedMediaAsset {
 class MediaCacheManager {
   private cache = new Map<string, LoadedMediaAsset>();
   private audioBuffers = new Map<string, AudioBuffer>();
+  private decodingAudioIds = new Set<string>();
   private listeners = new Set<() => void>();
 
   subscribe(fn: () => void): () => void {
@@ -163,10 +164,43 @@ class MediaCacheManager {
     return this.audioBuffers.get(mediaId) ?? this.cache.get(mediaId)?.audioBuffer;
   }
 
+  private decodeAudioUrlOnce(item: MediaItem) {
+    if (!item.url || this.audioBuffers.has(item.id) || this.decodingAudioIds.has(item.id)) return;
+    this.decodingAudioIds.add(item.id);
+    fetch(item.url)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((arr) => {
+        if (!arr) return;
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        return ctx
+          .decodeAudioData(arr)
+          .then((decoded) => {
+            this.setAudioBuffer(item.id, decoded);
+            ctx.close().catch(() => {});
+          })
+          .catch(() => {
+            ctx.close().catch(() => {});
+          });
+      })
+      .catch(() => {
+        this.decodingAudioIds.delete(item.id);
+      });
+  }
+
   preloadLibrary(items: MediaItem[], activeMediaIds?: Set<string>) {
     if (typeof window === 'undefined') return;
     items.forEach((item) => {
       if (!item.url) return;
+      if (item.kind === 'audio') {
+        if (!activeMediaIds || activeMediaIds.has(item.id)) {
+          this.decodeAudioUrlOnce(item);
+        }
+        return;
+      }
       if (item.kind === 'video' && activeMediaIds && !activeMediaIds.has(item.id)) {
         // Only preload lightweight poster image for inactive 4K videos until dragged onto timeline
         if (item.thumbnailUrl) {
