@@ -33,6 +33,8 @@ import { evaluateClipTransform, upsertOrRemoveKeyframe } from '../engine/keyfram
 import { playbackClock } from '../engine/playbackClock';
 import { StereoBroadcastMeter } from './StereoBroadcastMeter';
 import { HybridCompositor } from '../engine/webgpuCompositor';
+import { aggregateEffectsAtTime, applyGradeToPixelBuffer } from '../engine/gradeUtils';
+import { renderCompositeFrame as renderCanvas2DFrame } from '../utils/compositor';
 import { audioEngine } from '../utils/audioEngine';
 import { mediaCache } from '../utils/mediaLoader';
 import { clamp, formatTimecode, parseTimecode } from '../utils/timecode';
@@ -57,9 +59,10 @@ interface PreviewPanelProps {
     updater: (clip: TimelineClip) => TimelineClip,
     recordHistory?: boolean
   ) => void;
-  onCommitDragHistory: () => void;
+  onCommitDragHistory: (label?: string) => void;
   onSetSequenceFormat: (width: number, height: number, fps?: number) => void;
   onToggleSafeGuides: () => void;
+  grabStillTrigger?: number;
 }
 
 type QualityMode = '4K Native' | 'Full' | 'Half' | 'Quarter';
@@ -83,6 +86,7 @@ export function PreviewPanel({
   onCommitDragHistory,
   onSetSequenceFormat,
   onToggleSafeGuides,
+  grabStillTrigger = 0,
 }: PreviewPanelProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -109,6 +113,7 @@ export function PreviewPanel({
   >([]);
   const [activeRefStillId, setActiveRefStillId] = useState<string | null>(null);
   const [stillFlash, setStillFlash] = useState(false);
+  const [maskHudText, setMaskHudText] = useState<string | null>(null);
   const [showTransformGizmo, setShowTransformGizmo] = useState(true);
   const [openMenu, setOpenMenu] = useState<'res' | 'guides' | 'aspect' | 'quality' | 'gpu' | 'stills' | null>(
     null
@@ -781,20 +786,52 @@ export function PreviewPanel({
     const canvas = canvasRef.current;
     const comp = compositorRef.current;
     if (!canvas || !comp) return;
-    comp.render(canvas.width, canvas.height, seqRef.current, playbackClock.time, mediaMapRef.current, {
+    const t = playbackClock.time;
+    const seq = seqRef.current;
+    const mMap = mediaMapRef.current;
+
+    comp.render(canvas.width, canvas.height, seq, t, mMap, {
       isPlaying: false,
       safeGuides: false,
       splitCompare: false,
       splitPosition: 0.5,
     });
+
     let dataUrl = '';
     try {
       dataUrl = canvas.toDataURL('image/png');
     } catch {
-      return;
+      dataUrl = '';
     }
+
+    // Bulletproof fallback: if WebGPU swapchain returned an empty/tiny PNG, render full graded frame via Canvas2D + CPU parity!
+    if (!dataUrl || dataUrl.length < 2500) {
+      try {
+        const snap = document.createElement('canvas');
+        const scale = Math.min(1, 1280 / Math.max(seq.width, seq.height));
+        snap.width = Math.max(160, Math.round(seq.width * scale));
+        snap.height = Math.max(90, Math.round(seq.height * scale));
+        const sctx = snap.getContext('2d', { willReadFrequently: true });
+        if (sctx) {
+          const visibleIds = new Set(seq.tracks.filter((tr) => !tr.hidden).map((tr) => tr.id));
+          const activeFx = seq.clips.filter(
+            (c) => !c.disabled && c.type === 'effect' && c.effect && visibleIds.has(c.trackId) && t >= c.startTime && t <= c.startTime + c.duration
+          );
+          const grade = aggregateEffectsAtTime(activeFx, t);
+          renderCanvas2DFrame(sctx, snap.width, snap.height, { ...seq, clips: seq.clips.filter((c) => c.type === 'video') }, t, mMap);
+          const imgData = sctx.getImageData(0, 0, snap.width, snap.height);
+          applyGradeToPixelBuffer(imgData.data, grade, snap.width, snap.height);
+          sctx.putImageData(imgData, 0, 0);
+          renderCanvas2DFrame(sctx, snap.width, snap.height, { ...seq, clips: seq.clips.filter((c) => c.type === 'text') }, t, mMap);
+          dataUrl = snap.toDataURL('image/png');
+        }
+      } catch {
+        return;
+      }
+    }
+
     if (!dataUrl || dataUrl.length < 100) return;
-    const tc = formatTimecode(playbackClock.time, sequence.fps);
+    const tc = formatTimecode(t, sequence.fps);
     const id = `still_${Date.now()}`;
     setStillGallery((prev) => [
       { id, dataUrl, timecode: tc, label: `Still ${prev.length + 1}` },
@@ -803,6 +840,14 @@ export function PreviewPanel({
     setStillFlash(true);
     window.setTimeout(() => setStillFlash(false), 180);
   }, [sequence.fps]);
+
+  const lastStillTriggerRef = useRef(grabStillTrigger);
+  useEffect(() => {
+    if (grabStillTrigger !== lastStillTriggerRef.current) {
+      lastStillTriggerRef.current = grabStillTrigger;
+      handleGrabStill();
+    }
+  }, [grabStillTrigger, handleGrabStill]);
 
   const downloadStillPng = useCallback((still: { dataUrl: string; timecode: string; label: string }) => {
     const a = document.createElement('a');
@@ -1441,6 +1486,7 @@ export function PreviewPanel({
               ) => {
                 e.stopPropagation();
                 e.preventDefault();
+                onCommitDragHistory(`Power Window · ${mk.mode}`);
                 const clipId = activeSelectedVideoClip.id;
                 const startX = e.clientX;
                 const startY = e.clientY;
@@ -1455,14 +1501,17 @@ export function PreviewPanel({
                   if (kind === 'move') {
                     const ncx = clamp(orig.cx + dx / Math.max(1, displayBox.width), 0.03, 0.97);
                     const ncy = clamp(orig.cy + dy / Math.max(1, displayBox.height), 0.03, 0.97);
+                    setMaskHudText(`Center ${Math.round(ncx * 100)}%, ${Math.round(ncy * 100)}%`);
                     onUpdateClip(clipId, (c) => ({ ...c, mask: { ...orig, cx: ncx, cy: ncy } }), false);
                   } else if (kind === 'rx') {
                     const localDx = dx * cosR + dy * sinR;
                     const nrx = clamp(orig.rx + localDx / Math.max(1, displayBox.width), 0.05, 0.96);
+                    setMaskHudText(`Width ${Math.round(nrx * 100)}% · Height ${Math.round(orig.ry * 100)}%`);
                     onUpdateClip(clipId, (c) => ({ ...c, mask: { ...orig, rx: nrx } }), false);
                   } else if (kind === 'ry') {
                     const localDy = -dx * sinR + dy * cosR;
                     const nry = clamp(orig.ry + localDy / Math.max(1, displayBox.height), 0.05, 0.96);
+                    setMaskHudText(`Width ${Math.round(orig.rx * 100)}% · Height ${Math.round(nry * 100)}%`);
                     onUpdateClip(clipId, (c) => ({ ...c, mask: { ...orig, ry: nry } }), false);
                   } else {
                     const shell = canvasHostRef.current?.getBoundingClientRect();
@@ -1471,13 +1520,14 @@ export function PreviewPanel({
                     const my = ev.clientY - shell.top - cyPx;
                     const deg = Math.round((Math.atan2(my, mx) * 180) / Math.PI + 90);
                     const normDeg = ((deg + 180) % 360 + 360) % 360 - 180;
+                    setMaskHudText(`Rotation ${normDeg}°`);
                     onUpdateClip(clipId, (c) => ({ ...c, mask: { ...orig, rotation: normDeg } }), false);
                   }
                 };
                 const onUp = () => {
+                  setMaskHudText(null);
                   window.removeEventListener('mousemove', onMove);
                   window.removeEventListener('mouseup', onUp);
-                  onCommitDragHistory();
                 };
                 window.addEventListener('mousemove', onMove);
                 window.addEventListener('mouseup', onUp);
@@ -1633,8 +1683,34 @@ export function PreviewPanel({
               );
             })()}
 
-          {/* Direct On-Canvas Video Transform Box (Pan / Scale / Rotate / PiP) */}
-          {activeSelectedVideoClip && !splitCompare && (
+          {maskHudText && (
+            <div
+              style={{
+                position: 'absolute',
+                bottom: 10,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                padding: '3px 9px',
+                borderRadius: 5,
+                background: 'rgba(15, 15, 18, 0.88)',
+                border: '1px solid rgba(245, 158, 11, 0.55)',
+                color: '#fbbf24',
+                fontSize: 10.5,
+                fontWeight: 600,
+                fontFamily: 'var(--font-mono)',
+                pointerEvents: 'none',
+                zIndex: 28,
+              }}
+            >
+              {maskHudText}
+            </div>
+          )}
+
+          {/* Direct On-Canvas Video Transform Box (auto-yields cleanly when Power Window Mask is active!) */}
+          {activeSelectedVideoClip &&
+            !splitCompare &&
+            !activeRefStill &&
+            (!activeSelectedVideoClip.mask || activeSelectedVideoClip.mask.mode === 'none') && (
             <div
               ref={videoBoxRef}
               className="video-transform-box"

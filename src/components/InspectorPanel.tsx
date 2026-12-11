@@ -64,6 +64,7 @@ interface InspectorPanelProps {
     globalTime: number,
     value: number
   ) => void;
+  onCommitDragHistory: (label?: string) => void;
   onSetSequenceFormat: (width: number, height: number, fps?: number) => void;
   onAddEffectPreset: (presetId: EffectPresetId) => void;
 }
@@ -128,6 +129,7 @@ export function InspectorPanel({
   width,
   onUpdateClip,
   onToggleKeyframe,
+  onCommitDragHistory,
   onSetSequenceFormat,
   onAddEffectPreset,
 }: InspectorPanelProps) {
@@ -297,6 +299,7 @@ export function InspectorPanel({
                 ...c,
                 transform: { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 },
                 chromaKey: undefined,
+                mask: undefined,
                 keyframes: undefined,
               }));
             } else if (selectedClip.type === 'effect' && selectedClip.effect) {
@@ -312,7 +315,26 @@ export function InspectorPanel({
         </button>
       </div>
 
-      <div className="inspector-scroll">
+      <div
+        className="inspector-scroll"
+        onMouseDownCapture={(e) => {
+          const el = e.target as HTMLElement | null;
+          if (!el) return;
+          const isRange = el.tagName === 'INPUT' && ((el as HTMLInputElement).type === 'range' || (el as HTMLInputElement).type === 'color');
+          const isInteractiveSvg = Boolean(el.closest('svg') || el.closest('.color-wheel-pad'));
+          if (isRange || isInteractiveSvg) {
+            const label =
+              selectedClip?.type === 'effect'
+                ? `Grade · ${selectedClip.name}`
+                : selectedClip?.type === 'audio'
+                ? `Audio · ${selectedClip.name}`
+                : selectedClip
+                ? `Adjust · ${selectedClip.name}`
+                : 'Inspector Adjust';
+            onCommitDragHistory(label);
+          }
+        }}
+      >
         {/* NO CLIP SELECTED -> Sequence Settings + Live 3-Mode Scopes */}
         {!selectedClip && (
           <div className="inspector-section">

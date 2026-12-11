@@ -39,6 +39,9 @@ const SHORTCUT_GROUPS = [
     title: 'Studio Workflow',
     items: [
       ['Open Command Palette', '⌘K'],
+      ['Keyframe Graph & Easing Editor', 'G'],
+      ['Multi-Track Audio Mixer Console', '⇧M'],
+      ['Grab Gallery Still Frame (PNG)', '⇧S'],
       ['Import Local Video / Audio', '⌘I'],
       ['Export 4K 60fps Master', '⌘E'],
       ['Open Shortcuts Cheat Sheet', '?'],

@@ -54,6 +54,9 @@ export function VideoEditorApp() {
   const [exportOpen, setExportOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [showGraphEditor, setShowGraphEditor] = useState(false);
+  const [showAudioMixer, setShowAudioMixer] = useState(false);
+  const [grabStillTrigger, setGrabStillTrigger] = useState(0);
   const [hoverEffectPreset, setHoverEffectPreset] = useState<EffectPresetId | null>(null);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -575,6 +578,86 @@ export function VideoEditorApp() {
         run: () => setShortcutsOpen(true),
       },
       {
+        id: 'graph-editor',
+        category: 'Animation',
+        label: 'Toggle Keyframe Graph & Easing Curve Editor',
+        shortcut: 'G',
+        run: () => {
+          setShowGraphEditor((v) => {
+            const next = !v;
+            if (next) setShowAudioMixer(false);
+            return next;
+          });
+        },
+      },
+      {
+        id: 'audio-mixer',
+        category: 'Audio',
+        label: 'Toggle Multi-Track Audio Mixer (Fairlight Console)',
+        shortcut: '⇧M',
+        run: () => {
+          setShowAudioMixer((v) => {
+            const next = !v;
+            if (next) setShowGraphEditor(false);
+            return next;
+          });
+        },
+      },
+      {
+        id: 'grab-still',
+        category: 'Color',
+        label: 'Grab Gallery Still Frame (PNG & Split Wipe)',
+        shortcut: '⇧S',
+        run: () => {
+          setGrabStillTrigger((n) => n + 1);
+          showToast('Grabbed Still Frame to Gallery');
+        },
+      },
+      {
+        id: 'kodak-3d-lut',
+        category: 'Color',
+        label: 'Apply Kodak 2383 Print D65 3D LUT',
+        run: () => {
+          const targetFx =
+            (selectedClip?.type === 'effect' ? selectedClip : null) ||
+            activeSequence.clips.find((c) => c.type === 'effect');
+          if (targetFx && targetFx.effect) {
+            store.updateClip(targetFx.id, (c) => ({
+              ...c,
+              effect: {
+                ...c.effect!,
+                lut3d: { id: 'kodak-2383-d65', name: 'Kodak 2383 Print D65', strength: 85 },
+              },
+            }));
+            store.selectClips([targetFx.id]);
+            showToast('Applied Kodak 2383 Print D65 3D LUT');
+          } else {
+            store.addEffectPresetToTimeline('kodak-2383', playbackClock.time);
+            showToast('Added Kodak 2383 color grade layer');
+          }
+        },
+      },
+      {
+        id: 'ellipse-power-window',
+        category: 'Mask',
+        label: 'Toggle Ellipse GPU Shape Mask (Power Window)',
+        run: () => {
+          const targetVid =
+            (selectedClip?.type === 'video' ? selectedClip : null) ||
+            activeSequence.clips.find((c) => c.type === 'video');
+          if (!targetVid) return;
+          const isOn = targetVid.mask && targetVid.mask.mode !== 'none';
+          store.updateClip(targetVid.id, (c) => ({
+            ...c,
+            mask: isOn
+              ? { ...c.mask!, mode: 'none' }
+              : { mode: 'ellipse', cx: 0.5, cy: 0.5, rx: 0.34, ry: 0.36, rotation: 0, feather: 14, invert: false },
+          }));
+          store.selectClips([targetVid.id]);
+          showToast(isOn ? 'Disabled Power Window mask' : 'Applied Ellipse Power Window mask');
+        },
+      },
+      {
         id: 'guides',
         category: 'View',
         label: 'Toggle Title Safe Guides',
@@ -594,6 +677,7 @@ export function VideoEditorApp() {
       },
     ],
     [
+      activeSequence.clips,
       activeSequence.inPoint,
       activeSequence.outPoint,
       handleInsertFreezeFrame,
@@ -601,6 +685,7 @@ export function VideoEditorApp() {
       handleToggleVoiceRecord,
       isPlaying,
       isRecordingVoice,
+      selectedClip,
       showToast,
       state.selectedClipIds,
       store,
@@ -649,10 +734,28 @@ export function VideoEditorApp() {
         e.preventDefault();
         store.setWorkArea(activeSequence.inPoint ?? 0, playbackClock.time);
         showToast('Work Area Out set');
+      } else if (key === 'm' && e.shiftKey && !meta) {
+        e.preventDefault();
+        setShowAudioMixer((v) => {
+          const next = !v;
+          if (next) setShowGraphEditor(false);
+          return next;
+        });
       } else if (key === 'm' && !meta) {
         e.preventDefault();
         store.addMarker(playbackClock.time);
         showToast('Marker added');
+      } else if (key === 'g' && !meta) {
+        e.preventDefault();
+        setShowGraphEditor((v) => {
+          const next = !v;
+          if (next) setShowAudioMixer(false);
+          return next;
+        });
+      } else if (key === 's' && e.shiftKey && !meta) {
+        e.preventDefault();
+        setGrabStillTrigger((n) => n + 1);
+        showToast('Grabbed Still Frame to Gallery');
       } else if (key === 'f' && e.shiftKey && !meta) {
         e.preventDefault();
         handleInsertFreezeFrame();
@@ -944,9 +1047,10 @@ export function VideoEditorApp() {
           onSeek={handleSeek}
           onSelectClip={(id) => store.selectClips(id ? [id] : [])}
           onUpdateClip={store.updateClip}
-          onCommitDragHistory={() => store.pushSnapshot(state)}
+          onCommitDragHistory={(label) => store.pushSnapshot(state, label)}
           onSetSequenceFormat={store.setSequenceFormat}
           onToggleSafeGuides={() => setSafeGuides((v) => !v)}
+          grabStillTrigger={grabStillTrigger}
         />
 
         {showInspector && (
@@ -967,6 +1071,7 @@ export function VideoEditorApp() {
                 store.toggleClipKeyframe(clipId, prop, t, val);
                 showToast(`Updated ${prop} keyframe`);
               }}
+              onCommitDragHistory={(label) => store.pushSnapshot(state, label)}
               onSetSequenceFormat={store.setSequenceFormat}
               onAddEffectPreset={(pid) => {
                 store.addEffectPresetToTimeline(pid, playbackClock.time);
@@ -999,6 +1104,22 @@ export function VideoEditorApp() {
         canRedo={canRedo}
         height={timelineHeight}
         isRecordingVoice={isRecordingVoice}
+        showGraphEditor={showGraphEditor}
+        showAudioMixer={showAudioMixer}
+        onToggleGraphEditor={() => {
+          setShowGraphEditor((v) => {
+            const next = !v;
+            if (next) setShowAudioMixer(false);
+            return next;
+          });
+        }}
+        onToggleAudioMixer={() => {
+          setShowAudioMixer((v) => {
+            const next = !v;
+            if (next) setShowGraphEditor(false);
+            return next;
+          });
+        }}
         onSeek={handleSeek}
         onSelectClips={store.selectClips}
         onSelectSequence={(seqId) => {
