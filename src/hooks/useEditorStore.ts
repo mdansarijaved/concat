@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   AnimatableProp,
   EditorState,
@@ -82,17 +82,12 @@ export function useEditorStore() {
   const [state, setState] = useState<EditorState>(INITIAL_EDITOR_STATE);
   const [currentLabel, setCurrentLabel] = useState<string>('Initial Project');
   const [currentTimestamp, setCurrentTimestamp] = useState<number>(() => Date.now());
-  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [historyPast, setHistoryPast] = useState<HistorySnapshot[]>([]);
   const [historyFuture, setHistoryFuture] = useState<HistorySnapshot[]>([]);
-  const saveTimerRef = useRef<number | null>(null);
 
   const triggerSavePulse = useCallback(() => {
     setSaveStatus('saving');
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      setSaveStatus('saved');
-    }, 500);
   }, []);
 
   const commit = useCallback(
@@ -414,6 +409,20 @@ export function useEditorStore() {
         ...prev,
         mediaLibrary: [...items, ...prev.mediaLibrary],
       }));
+    },
+    [commit]
+  );
+
+  const updateMediaItem = useCallback(
+    (mediaId: string, updater: (item: MediaItem) => MediaItem) => {
+      commit(
+        (prev) => ({
+          ...prev,
+          mediaLibrary: prev.mediaLibrary.map((m) => (m.id === mediaId ? updater(m) : m)),
+        }),
+        true,
+        'Relink Media'
+      );
     },
     [commit]
   );
@@ -1333,6 +1342,7 @@ export function useEditorStore() {
     selectedClip,
     mediaMap,
     saveStatus,
+    setSaveStatus,
     canUndo: historyPast.length > 0,
     canRedo: historyFuture.length > 0,
     historyEntries,
@@ -1352,6 +1362,7 @@ export function useEditorStore() {
     addMarker,
     clearMarkers,
     addMediaItems,
+    updateMediaItem,
     addMediaToTimeline,
     addTextPresetToTimeline,
     generateAutoCaptions,

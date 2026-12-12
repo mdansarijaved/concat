@@ -1329,6 +1329,14 @@ export function TimelinePanel({
                             {showCompactDetail && (
                               <div className="video-clip-header">
                                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{clip.name}</span>
+                                {media?.offline && widthPx >= 44 && (
+                                  <span
+                                    className="clip-trans-tag"
+                                    style={{ background: 'rgba(180, 83, 9, 0.9)', color: '#fef3c7' }}
+                                  >
+                                    OFFLINE
+                                  </span>
+                                )}
                                 {(clip.transitionIn || clip.transitionOut) && widthPx >= 46 && (
                                   <span className="clip-trans-tag">TR</span>
                                 )}

@@ -1,5 +1,6 @@
 import { MediaItem } from '../types/editor';
 import { generateSpeechWaveform } from '../data/initialProject';
+import { saveMediaFileToVault } from './projectVault';
 import { uid } from './timecode';
 
 export interface LoadedMediaAsset {
@@ -276,6 +277,45 @@ class MediaCacheManager {
     });
   }
 
+  /** Releases cached video/image/audio resources for a media item (e.g. before relinking offline media). */
+  invalidateMedia(mediaId: string) {
+    const existing = this.cache.get(mediaId);
+    if (existing?.videoEl) {
+      try {
+        existing.videoEl.pause();
+        existing.videoEl.removeAttribute('src');
+        existing.videoEl.load();
+      } catch {
+        // ignore
+      }
+    }
+    this.cache.delete(mediaId);
+    this.audioBuffers.delete(mediaId);
+    this.decodingAudioIds.delete(mediaId);
+    this.notify();
+  }
+
+  /** Releases all blob:-backed cache entries when switching between saved projects. */
+  clearBlobEntries() {
+    for (const [id, entry] of Array.from(this.cache.entries())) {
+      const src = entry.videoEl?.src || entry.imageEl?.src || '';
+      if (src.startsWith('blob:')) {
+        if (entry.videoEl) {
+          try {
+            entry.videoEl.pause();
+            entry.videoEl.removeAttribute('src');
+            entry.videoEl.load();
+          } catch {
+            // ignore
+          }
+        }
+        this.cache.delete(id);
+        this.audioBuffers.delete(id);
+        this.decodingAudioIds.delete(id);
+      }
+    }
+  }
+
   setAudioBuffer(mediaId: string, audioBuffer: AudioBuffer) {
     this.audioBuffers.set(mediaId, audioBuffer);
     const existing = this.cache.get(mediaId);
@@ -333,7 +373,7 @@ class MediaCacheManager {
   preloadLibrary(items: MediaItem[], activeMediaIds?: Set<string>) {
     if (typeof window === 'undefined') return;
     items.forEach((item) => {
-      if (!item.url) return;
+      if (!item.url || item.offline) return;
       if (item.kind === 'audio') {
         if (!activeMediaIds || activeMediaIds.has(item.id)) {
           this.decodeAudioUrlOnce(item);
@@ -350,6 +390,15 @@ class MediaCacheManager {
         return;
       }
       this.get(item);
+      // Also restore embedded audio buffer for active imported videos after a browser reload
+      if (
+        item.kind === 'video' &&
+        item.waveform &&
+        item.waveform.length > 0 &&
+        (!activeMediaIds || activeMediaIds.has(item.id))
+      ) {
+        this.decodeAudioUrlOnce(item);
+      }
     });
   }
 }
@@ -494,17 +543,24 @@ async function extractImageMeta(url: string): Promise<{ width: number; height: n
   });
 }
 
-export async function importMediaFile(file: File): Promise<MediaItem> {
-  const id = uid('media');
+export async function importMediaFile(file: File, existingMediaId?: string): Promise<MediaItem> {
+  const id = existingMediaId || uid('media');
+  if (existingMediaId) {
+    mediaCache.invalidateMedia(existingMediaId);
+  }
   const url = URL.createObjectURL(file);
   const mime = file.type.toLowerCase();
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
 
+  // Persist raw file into OPFS (or IndexedDB fallback) in parallel so it survives closing the tab
+  const vaultPromise = saveMediaFileToVault(id, file, file.name);
+
   if (mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'mkv'].includes(ext)) {
     try {
-      const [meta, embeddedAudio] = await Promise.all([
+      const [meta, embeddedAudio, vaulted] = await Promise.all([
         extractVideoMetaAndThumbnails(url),
         file.arrayBuffer().then((ab) => decodeAudioBufferAndWaveform(ab, id)).catch(() => null),
+        vaultPromise,
       ]);
       const item: MediaItem = {
         id,
@@ -518,11 +574,17 @@ export async function importMediaFile(file: File): Promise<MediaItem> {
         width: meta.width,
         height: meta.height,
         waveform: embeddedAudio?.waveform,
+        storageKind: vaulted?.storageKind,
+        storageKey: vaulted?.storageKey ?? id,
+        fileSize: file.size,
+        mimeType: file.type || 'video/mp4',
+        offline: false,
         createdAt: Date.now(),
       };
       mediaCache.get(item);
       return item;
     } catch {
+      const vaulted = await vaultPromise;
       return {
         id,
         name: file.name,
@@ -530,13 +592,18 @@ export async function importMediaFile(file: File): Promise<MediaItem> {
         subCategory: 'video',
         duration: 12,
         url,
+        storageKind: vaulted?.storageKind,
+        storageKey: vaulted?.storageKey ?? id,
+        fileSize: file.size,
+        mimeType: file.type || 'video/mp4',
+        offline: false,
         createdAt: Date.now(),
       };
     }
   }
 
   if (mime.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac'].includes(ext)) {
-    const meta = await extractAudioMeta(file, id);
+    const [meta, vaulted] = await Promise.all([extractAudioMeta(file, id), vaultPromise]);
     return {
       id,
       name: file.name,
@@ -545,11 +612,16 @@ export async function importMediaFile(file: File): Promise<MediaItem> {
       duration: meta.duration,
       url,
       waveform: meta.waveform,
+      storageKind: vaulted?.storageKind,
+      storageKey: vaulted?.storageKey ?? id,
+      fileSize: file.size,
+      mimeType: file.type || 'audio/mpeg',
+      offline: false,
       createdAt: Date.now(),
     };
   }
 
-  const dims = await extractImageMeta(url);
+  const [dims, vaulted] = await Promise.all([extractImageMeta(url), vaultPromise]);
   const item: MediaItem = {
     id,
     name: file.name,
@@ -560,6 +632,11 @@ export async function importMediaFile(file: File): Promise<MediaItem> {
     thumbnailUrl: url,
     width: dims.width,
     height: dims.height,
+    storageKind: vaulted?.storageKind,
+    storageKey: vaulted?.storageKey ?? id,
+    fileSize: file.size,
+    mimeType: file.type || 'image/png',
+    offline: false,
     createdAt: Date.now(),
   };
   mediaCache.get(item);

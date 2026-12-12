@@ -2,6 +2,7 @@
 
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Aperture,
   Blend,
   ChevronDown,
@@ -9,6 +10,7 @@ import {
   Clock,
   Film,
   LayoutTemplate,
+  Link2,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -50,6 +52,7 @@ interface LeftLibraryPanelProps {
   onImportFiles: (files: FileList | File[]) => void;
   onTriggerFilePicker: () => void;
   onAddMediaToTimeline: (media: MediaItem) => void;
+  onRelinkMedia?: (mediaId: string) => void;
   onAddTextPreset: (presetId: string) => void;
   onAutoCaptions: () => void;
   onAddEffectPreset: (presetId: EffectPresetId) => void;
@@ -73,10 +76,12 @@ function MediaCardTile({
   item,
   onDragStart,
   onAdd,
+  onRelink,
 }: {
   item: MediaItem;
   onDragStart: (e: React.DragEvent) => void;
   onAdd: () => void;
+  onRelink?: () => void;
 }) {
   const [hoverFrac, setHoverFrac] = useState<number | null>(null);
   const [videoReady, setVideoReady] = useState(false);
@@ -138,10 +143,14 @@ function MediaCardTile({
   return (
     <div
       className="media-card"
-      draggable
+      draggable={!item.offline}
       onDragStart={onDragStart}
-      onDoubleClick={onAdd}
-      title={`${item.name} — Hover to skim frames, drag to timeline or double-click to add`}
+      onDoubleClick={item.offline && onRelink ? onRelink : onAdd}
+      title={
+        item.offline
+          ? `${item.name} is offline — click Relink to reconnect this file`
+          : `${item.name} — Hover to skim frames, drag to timeline or double-click to add`
+      }
     >
       <div
         className="media-thumb-wrap"
@@ -224,6 +233,37 @@ function MediaCardTile({
           </>
         )}
 
+        {item.offline && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRelink?.();
+            }}
+            style={{
+              position: 'absolute',
+              top: 4,
+              left: 4,
+              zIndex: 5,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+              padding: '2px 5px',
+              borderRadius: 4,
+              background: 'rgba(180, 83, 9, 0.92)',
+              border: '1px solid rgba(251, 191, 36, 0.65)',
+              color: '#fef3c7',
+              fontSize: 9,
+              fontWeight: 700,
+              letterSpacing: '0.03em',
+              cursor: 'pointer',
+            }}
+            title="Click to relink offline source file"
+          >
+            <Link2 size={9} />
+            <span>OFFLINE</span>
+          </button>
+        )}
         <span className="media-duration-badge">{badgeTime}</span>
         <button
           className="media-add-hover"
@@ -250,6 +290,7 @@ export function LeftLibraryPanel({
   onImportFiles,
   onTriggerFilePicker,
   onAddMediaToTimeline,
+  onRelinkMedia,
   onAddTextPreset,
   onAutoCaptions,
   onAddEffectPreset,
@@ -320,6 +361,11 @@ export function LeftLibraryPanel({
       onImportFiles(e.dataTransfer.files);
     }
   };
+
+  const offlineItems = useMemo(
+    () => mediaLibrary.filter((m) => m.offline),
+    [mediaLibrary]
+  );
 
   const thumbBase = activePreviewThumbUrl || '/media/clip-creator.jpg';
   const q = searchQuery.trim().toLowerCase();
@@ -509,6 +555,50 @@ export function LeftLibraryPanel({
               </div>
             </div>
 
+            {offlineItems.length > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  padding: '6px 8px',
+                  marginBottom: 6,
+                  borderRadius: 6,
+                  background: 'rgba(180, 83, 9, 0.16)',
+                  border: '1px solid rgba(245, 158, 11, 0.42)',
+                  fontSize: 10.5,
+                  color: '#fde68a',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                  <AlertTriangle size={12} color="#fbbf24" style={{ flexShrink: 0 }} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {offlineItems.length} offline file{offlineItems.length > 1 ? 's' : ''}
+                  </span>
+                </span>
+                {onRelinkMedia && (
+                  <button
+                    type="button"
+                    onClick={() => onRelinkMedia(offlineItems[0].id)}
+                    style={{
+                      flexShrink: 0,
+                      padding: '2px 7px',
+                      borderRadius: 4,
+                      background: 'rgba(245, 158, 11, 0.28)',
+                      border: '1px solid rgba(251, 191, 36, 0.5)',
+                      color: '#fffbeb',
+                      fontSize: 10,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Relink…
+                  </button>
+                )}
+              </div>
+            )}
+
             {filteredMedia.length === 0 ? (
               <div
                 style={{
@@ -542,6 +632,7 @@ export function LeftLibraryPanel({
                     item={item}
                     onDragStart={(e) => setDragPayload(e, { source: 'media', id: item.id })}
                     onAdd={() => onAddMediaToTimeline(item)}
+                    onRelink={onRelinkMedia ? () => onRelinkMedia(item.id) : undefined}
                   />
                 ))}
               </div>

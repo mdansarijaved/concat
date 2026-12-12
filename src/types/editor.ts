@@ -79,6 +79,11 @@ export interface MediaItem {
   waveform?: number[];
   isDemoStillVideo?: boolean;
   demoMotion?: 'talking' | 'pan-right' | 'zoom-in' | 'drift' | 'shimmer';
+  storageKind?: 'builtin' | 'opfs' | 'idb';
+  storageKey?: string;
+  fileSize?: number;
+  mimeType?: string;
+  offline?: boolean;
   createdAt: number;
 }
 

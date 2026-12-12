@@ -3,21 +3,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEditorStore } from '../hooks/useEditorStore';
 import { playbackClock } from '../engine/playbackClock';
-import { DragPayload, EffectPresetId, MediaItem, TransitionType } from '../types/editor';
+import { INITIAL_EDITOR_STATE, INITIAL_MEDIA_LIBRARY } from '../data/initialProject';
+import { DragPayload, EditorState, EffectPresetId, MediaItem, TransitionType } from '../types/editor';
 import { audioEngine } from '../utils/audioEngine';
 import { importMediaFile, mediaCache } from '../utils/mediaLoader';
 import {
-  clearSavedProject,
-  loadProjectFromStorage,
-  saveProjectToStorage,
-} from '../utils/projectStorage';
-import { clamp, getSequenceDuration } from '../utils/timecode';
+  buildPortableProjectJson,
+  deleteProjectFromVault,
+  duplicateProjectInVault,
+  listProjectsInVault,
+  loadInitialProjectFromVault,
+  loadProjectFromVault,
+  rehydrateProjectMedia,
+  saveProjectToVault,
+} from '../utils/projectVault';
+import { clamp, getSequenceDuration, uid } from '../utils/timecode';
 import { TopBar } from './TopBar';
 import { LeftLibraryPanel } from './LeftLibraryPanel';
 import { PreviewPanel } from './PreviewPanel';
 import { InspectorPanel } from './InspectorPanel';
 import { TimelinePanel } from './TimelinePanel';
 import { ExportModal } from './ExportModal';
+import { ProjectsModal } from './ProjectsModal';
 import { CommandPalette, PaletteAction } from './CommandPalette';
 import { ShortcutsModal } from './ShortcutsModal';
 
@@ -52,6 +59,10 @@ export function VideoEditorApp() {
   const [draggingSplit, setDraggingSplit] = useState<'h' | 'left' | 'right' | null>(null);
 
   const [exportOpen, setExportOpen] = useState(false);
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [activeProjectId, setActiveProjectId] = useState<string>('proj-primary');
+  const [projectCount, setProjectCount] = useState<number>(1);
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [showGraphEditor, setShowGraphEditor] = useState(false);
@@ -63,10 +74,19 @@ export function VideoEditorApp() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const projectFileInputRef = useRef<HTMLInputElement>(null);
+  const relinkFileInputRef = useRef<HTMLInputElement>(null);
+  const relinkTargetMediaIdRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const seqTimeMapRef = useRef<Record<string, number>>({ 'seq-core': 10.1, 'seq-timeline-3': 1.2 });
   const voiceRecorderRef = useRef<{ recorder: MediaRecorder; stream: MediaStream } | null>(null);
   const hydratedRef = useRef(false);
+  const switchingProjectRef = useRef(false);
+  const activeProjectIdRef = useRef<string>('proj-primary');
+  const latestStateRef = useRef<EditorState>(state);
+  const activeBlobUrlsRef = useRef<string[]>([]);
+
+  activeProjectIdRef.current = activeProjectId;
+  latestStateRef.current = state;
 
   const totalDuration = useMemo(
     () => getSequenceDuration(activeSequence.clips),
@@ -93,52 +113,168 @@ export function VideoEditorApp() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
   }, []);
 
-  // Hydrate persisted project OR same-origin ?project=/... deep-link on mount
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const projectUrl = params.get('project');
-    if (projectUrl && projectUrl.startsWith('/') && !projectUrl.startsWith('//')) {
-      fetch(projectUrl)
-        .then((res) => (res.ok ? res.json() : null))
-        .then((parsed) => {
-          if (parsed && Array.isArray(parsed.sequences) && Array.isArray(parsed.mediaLibrary)) {
-            store.hydrateState(parsed);
-            hydratedRef.current = true;
-            playbackClock.seek(4.35, true);
-            showToast(`Loaded project: ${parsed.projectName || 'Studio Project'}`);
-          } else {
-            hydratedRef.current = true;
-            playbackClock.seek(10.1, true);
-          }
-        })
-        .catch(() => {
-          hydratedRef.current = true;
-          playbackClock.seek(10.1, true);
-        });
-      return;
-    }
+  const refreshProjectCount = useCallback(async () => {
+    const list = await listProjectsInVault();
+    setProjectCount(Math.max(1, list.length));
+  }, []);
 
-    const saved = loadProjectFromStorage();
-    if (saved) {
-      store.hydrateState(saved);
+  const persistCurrentProjectNow = useCallback(
+    async (notifyToast = false) => {
+      if (!hydratedRef.current || switchingProjectRef.current) return;
+      store.setSaveStatus('saving');
+      try {
+        await saveProjectToVault(
+          activeProjectIdRef.current,
+          latestStateRef.current,
+          playbackClock.time
+        );
+        const now = Date.now();
+        setLastSavedAt(now);
+        store.setSaveStatus('saved');
+        void refreshProjectCount();
+        if (notifyToast) {
+          showToast(`Saved "${latestStateRef.current.projectName}" to browser vault`);
+        }
+      } catch {
+        store.setSaveStatus('error');
+        if (notifyToast) {
+          showToast('Could not save project — check browser storage space');
+        }
+      }
+    },
+    [refreshProjectCount, showToast, store]
+  );
+
+  const revokeActiveBlobUrls = useCallback(() => {
+    mediaCache.clearBlobEntries();
+    for (const url of activeBlobUrlsRef.current) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
     }
-    hydratedRef.current = true;
-    playbackClock.seek(10.1, true);
+    activeBlobUrlsRef.current = [];
+  }, []);
+
+  const applyLoadedProject = useCallback(
+    async (projectId: string, loadedState: EditorState, playheadSec: number, toastLabel?: string) => {
+      switchingProjectRef.current = true;
+      try {
+        playbackClock.pause();
+        revokeActiveBlobUrls();
+        const rehydrated = await rehydrateProjectMedia(loadedState);
+        activeBlobUrlsRef.current = rehydrated.createdBlobUrls;
+        activeProjectIdRef.current = projectId;
+        setActiveProjectId(projectId);
+        store.hydrateState(rehydrated.state);
+        store.setSaveStatus('saved');
+        setLastSavedAt(Date.now());
+
+        const nextActiveSeq =
+          rehydrated.state.sequences.find((s) => s.id === rehydrated.state.activeSequenceId) ||
+          rehydrated.state.sequences[0];
+        const nextDur = nextActiveSeq ? getSequenceDuration(nextActiveSeq.clips) : 20;
+        const safeTime = clamp(playheadSec, 0, Math.max(0.5, nextDur));
+        playbackClock.seek(safeTime, true);
+
+        if (nextDur > 120) {
+          setZoom(clamp(900 / Math.max(12, nextDur + 10), 0.18, 120));
+        }
+
+        if (rehydrated.offlineCount > 0) {
+          showToast(
+            `${toastLabel || rehydrated.state.projectName}: ${rehydrated.offlineCount} offline file${rehydrated.offlineCount > 1 ? 's' : ''} — click Relink`
+          );
+        } else if (toastLabel) {
+          showToast(toastLabel);
+        }
+      } finally {
+        switchingProjectRef.current = false;
+      }
+    },
+    [revokeActiveBlobUrls, showToast, store]
+  );
+
+  // Hydrate last active project from IndexedDB + OPFS vault (or same-origin ?project=/... deep-link) on mount
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const params = new URLSearchParams(window.location.search);
+      const projectUrl = params.get('project');
+      if (projectUrl && projectUrl.startsWith('/') && !projectUrl.startsWith('//')) {
+        try {
+          const res = await fetch(projectUrl);
+          const parsed = res.ok ? await res.json() : null;
+          if (!cancelled && parsed && Array.isArray(parsed.sequences) && Array.isArray(parsed.mediaLibrary)) {
+            const deepId = `proj-link-${Date.now().toString(36)}`;
+            await applyLoadedProject(
+              deepId,
+              parsed,
+              4.35,
+              `Loaded project: ${parsed.projectName || 'Studio Project'}`
+            );
+            hydratedRef.current = true;
+            await refreshProjectCount();
+            return;
+          }
+        } catch {
+          // fall back to vault
+        }
+      }
+
+      try {
+        const record = await loadInitialProjectFromVault();
+        if (cancelled) return;
+        if (record) {
+          await applyLoadedProject(
+            record.id,
+            record.state,
+            record.lastPlayheadTime ?? 10.1
+          );
+          setLastSavedAt(record.updatedAt);
+        } else {
+          // Brand-new browser vault: seed primary project cleanly
+          await saveProjectToVault('proj-primary', INITIAL_EDITOR_STATE, 10.1);
+          activeProjectIdRef.current = 'proj-primary';
+          setActiveProjectId('proj-primary');
+          setLastSavedAt(Date.now());
+          store.setSaveStatus('saved');
+          playbackClock.seek(10.1, true);
+        }
+        await refreshProjectCount();
+      } catch {
+        playbackClock.seek(10.1, true);
+      } finally {
+        if (!cancelled) {
+          hydratedRef.current = true;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Debounced + idle-scheduled auto-save so localStorage JSON serialization never hitches 60fps playback
+  // Debounced IndexedDB vault auto-save (real write confirmation, zero 5MB localStorage limit!)
   useEffect(() => {
-    if (!hydratedRef.current) return;
+    if (!hydratedRef.current || switchingProjectRef.current) return;
     let idleId: number | null = null;
     const timerId = window.setTimeout(() => {
-      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      const runSave = () => {
+        void persistCurrentProjectNow(false);
+      };
+      const ric = (
+        window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }
+      ).requestIdleCallback;
       if (typeof ric === 'function') {
-        idleId = ric(() => saveProjectToStorage(state), { timeout: 1500 });
+        idleId = ric(runSave, { timeout: 1200 });
       } else {
-        saveProjectToStorage(state);
+        runSave();
       }
-    }, 800);
+    }, 600);
     return () => {
       window.clearTimeout(timerId);
       const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
@@ -146,7 +282,30 @@ export function VideoEditorApp() {
         cic(idleId);
       }
     };
-  }, [state]);
+  }, [state, persistCurrentProjectNow]);
+
+  // Flush latest timeline state + playhead immediately on tab hide / close so edits right before closing survive!
+  useEffect(() => {
+    const flushOnExit = () => {
+      if (!hydratedRef.current || switchingProjectRef.current) return;
+      void saveProjectToVault(
+        activeProjectIdRef.current,
+        latestStateRef.current,
+        playbackClock.time
+      );
+    };
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') flushOnExit();
+    };
+    window.addEventListener('pagehide', flushOnExit);
+    window.addEventListener('beforeunload', flushOnExit);
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.removeEventListener('pagehide', flushOnExit);
+      window.removeEventListener('beforeunload', flushOnExit);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, []);
 
   // Preload active sequence 4K media cleanly (capped to <= 8 distinct video decoders to protect GPU hardware pool on 1hr+ projects)
   useEffect(() => {
@@ -251,21 +410,174 @@ export function VideoEditorApp() {
     playbackClock.togglePlay();
   }, []);
 
-  // Import real local video / audio / image files
+  // Import real local video / audio / image files (auto-persisted to browser OPFS / IndexedDB vault!)
   const handleImportFiles = useCallback(
     async (files: FileList | File[]) => {
       const arr = Array.from(files);
       if (arr.length === 0) return;
-      showToast(`Importing ${arr.length} file${arr.length > 1 ? 's' : ''}…`);
+      showToast(`Importing & saving ${arr.length} file${arr.length > 1 ? 's' : ''} to vault…`);
       const imported: MediaItem[] = [];
       for (const file of arr) {
         const item = await importMediaFile(file);
+        if (item.url.startsWith('blob:')) {
+          activeBlobUrlsRef.current.push(item.url);
+        }
         imported.push(item);
       }
       store.addMediaItems(imported);
-      showToast(`Imported ${imported.length} media file${imported.length > 1 ? 's' : ''}`);
+      showToast(`Imported & saved ${imported.length} file${imported.length > 1 ? 's' : ''} to browser vault`);
     },
     [showToast, store]
+  );
+
+  // 1-Click Relink for Offline Media (persists newly linked file into OPFS vault & preserves all timeline cuts)
+  const handleTriggerRelinkMedia = useCallback((mediaId: string) => {
+    relinkTargetMediaIdRef.current = mediaId;
+    relinkFileInputRef.current?.click();
+  }, []);
+
+  const handleRelinkFilePicked = useCallback(
+    async (file: File) => {
+      const targetId = relinkTargetMediaIdRef.current;
+      relinkTargetMediaIdRef.current = null;
+      if (!targetId) return;
+
+      showToast(`Relinking "${file.name}"…`);
+      const relinked = await importMediaFile(file, targetId);
+      if (relinked.url.startsWith('blob:')) {
+        activeBlobUrlsRef.current.push(relinked.url);
+      }
+      store.updateMediaItem(targetId, (prev) => ({
+        ...prev,
+        ...relinked,
+        id: prev.id,
+        createdAt: prev.createdAt,
+        offline: false,
+      }));
+      showToast(`Relinked "${file.name}" and saved to vault`);
+    },
+    [showToast, store]
+  );
+
+  // Multi-Project Hub handlers (Open, New Blank, Duplicate, Delete, Export JSON)
+  const handleOpenVaultProject = useCallback(
+    async (projectId: string) => {
+      await persistCurrentProjectNow(false);
+      const record = await loadProjectFromVault(projectId);
+      if (!record) {
+        showToast('Could not find saved project');
+        return;
+      }
+      await applyLoadedProject(
+        record.id,
+        record.state,
+        record.lastPlayheadTime ?? 0,
+        `Opened "${record.name}"`
+      );
+      setProjectsOpen(false);
+      await refreshProjectCount();
+    },
+    [applyLoadedProject, persistCurrentProjectNow, refreshProjectCount, showToast]
+  );
+
+  const handleCreateNewProject = useCallback(async () => {
+    await persistCurrentProjectNow(false);
+    const existing = await listProjectsInVault();
+    const nextNum = existing.length + 1;
+    const newId = uid('proj');
+    const newState: EditorState = {
+      projectName: `Untitled Project ${nextNum}`,
+      activeSequenceId: 'seq-main',
+      selectedClipIds: [],
+      mediaLibrary: INITIAL_MEDIA_LIBRARY,
+      sequences: [
+        {
+          id: 'seq-main',
+          name: 'Main Sequence',
+          fps: 60,
+          width: 3840,
+          height: 2160,
+          inPoint: null,
+          outPoint: null,
+          markers: [],
+          tracks: [
+            { id: 'track-text-1', name: 'Text 1', type: 'text', locked: false, hidden: false, muted: false },
+            { id: 'track-fx-1', name: 'Effects 1', type: 'effect', locked: false, hidden: false, muted: false },
+            { id: 'track-video-1', name: 'Video 1', type: 'video', locked: false, hidden: false, muted: false },
+            { id: 'track-audio-1', name: 'Audio 1', type: 'audio', locked: false, hidden: false, muted: false },
+          ],
+          clips: [],
+        },
+      ],
+    };
+    await saveProjectToVault(newId, newState, 0);
+    await applyLoadedProject(newId, newState, 0, `Created "${newState.projectName}"`);
+    setProjectsOpen(false);
+    await refreshProjectCount();
+  }, [applyLoadedProject, persistCurrentProjectNow, refreshProjectCount, showToast]);
+
+  const handleDuplicateVaultProject = useCallback(
+    async (projectId: string) => {
+      if (projectId === activeProjectIdRef.current) {
+        await persistCurrentProjectNow(false);
+      }
+      const dup = await duplicateProjectInVault(projectId);
+      if (dup) {
+        await refreshProjectCount();
+        showToast(`Duplicated as "${dup.name}"`);
+      }
+    },
+    [persistCurrentProjectNow, refreshProjectCount, showToast]
+  );
+
+  const handleDeleteVaultProject = useCallback(
+    async (projectId: string) => {
+      const allBefore = await listProjectsInVault();
+      if (allBefore.length <= 1) {
+        showToast('Cannot delete the only project');
+        return;
+      }
+
+      if (projectId === activeProjectIdRef.current) {
+        const nextProj = allBefore.find((p) => p.id !== projectId);
+        if (nextProj) {
+          const rec = await loadProjectFromVault(nextProj.id);
+          if (rec) {
+            await applyLoadedProject(rec.id, rec.state, rec.lastPlayheadTime ?? 0);
+          }
+        }
+      }
+
+      const activeKeys = new Set<string>();
+      latestStateRef.current.mediaLibrary.forEach((m) => {
+        if (m.storageKey) activeKeys.add(m.storageKey);
+        activeKeys.add(m.id);
+      });
+      await deleteProjectFromVault(projectId, activeKeys);
+      await refreshProjectCount();
+      showToast('Deleted project & reclaimed unused storage');
+    },
+    [applyLoadedProject, refreshProjectCount, showToast]
+  );
+
+  const handleExportProjectJsonById = useCallback(
+    async (projectId: string) => {
+      if (projectId === activeProjectIdRef.current) {
+        await persistCurrentProjectNow(false);
+      }
+      const rec = await loadProjectFromVault(projectId);
+      const targetState = rec?.state || latestStateRef.current;
+      const json = buildPortableProjectJson(targetState);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${targetState.projectName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'ProjectOne'}.concat.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${targetState.projectName}.concat.json`);
+    },
+    [persistCurrentProjectNow, showToast]
   );
 
   // Real Browser Microphone Voiceover Recording
@@ -298,6 +610,9 @@ export function VideoEditorApp() {
           type: blob.type,
         });
         const item = await importMediaFile(file);
+        if (item.url.startsWith('blob:')) {
+          activeBlobUrlsRef.current.push(item.url);
+        }
         store.addMediaItems([item]);
         store.addMediaToTimeline(item, recStart);
         showToast(`Recorded voiceover (${item.duration.toFixed(1)}s)`);
@@ -682,11 +997,36 @@ export function VideoEditorApp() {
         run: () => setSafeGuides((v) => !v),
       },
       {
+        id: 'save-vault',
+        category: 'Project',
+        label: 'Save Project to Browser Vault Now',
+        shortcut: '⌘S',
+        run: () => {
+          void persistCurrentProjectNow(true);
+        },
+      },
+      {
+        id: 'projects-hub',
+        category: 'Project',
+        label: 'Open Projects Hub (Switch / Manage Projects)',
+        shortcut: '⌘O',
+        run: () => {
+          void persistCurrentProjectNow(false).then(() => setProjectsOpen(true));
+        },
+      },
+      {
+        id: 'new-project',
+        category: 'Project',
+        label: 'Create New Blank 4K60 Project',
+        run: () => {
+          void handleCreateNewProject();
+        },
+      },
+      {
         id: 'reset',
         category: 'Project',
-        label: 'Reset to Fresh ProjectOne Demo',
+        label: 'Reset Current Project to ProjectOne Demo',
         run: () => {
-          clearSavedProject();
           store.resetProject();
           playbackClock.pause();
           playbackClock.seek(10.1, true);
@@ -698,11 +1038,13 @@ export function VideoEditorApp() {
       activeSequence.clips,
       activeSequence.inPoint,
       activeSequence.outPoint,
+      handleCreateNewProject,
       handleInsertFreezeFrame,
       handleTogglePlay,
       handleToggleVoiceRecord,
       isPlaying,
       isRecordingVoice,
+      persistCurrentProjectNow,
       selectedClip,
       showToast,
       state.selectedClipIds,
@@ -718,6 +1060,16 @@ export function VideoEditorApp() {
       if (meta && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if (meta && e.key.toLowerCase() === 's' && !e.shiftKey) {
+        e.preventDefault();
+        void persistCurrentProjectNow(true);
+        return;
+      }
+      if (meta && e.key.toLowerCase() === 'o' && !e.shiftKey) {
+        e.preventDefault();
+        void persistCurrentProjectNow(false).then(() => setProjectsOpen(true));
         return;
       }
 
@@ -844,6 +1196,7 @@ export function VideoEditorApp() {
     handleInsertFreezeFrame,
     handleSeek,
     handleTogglePlay,
+    persistCurrentProjectNow,
     showToast,
     state.selectedClipIds,
     store,
@@ -918,6 +1271,19 @@ export function VideoEditorApp() {
         }}
       />
       <input
+        ref={relinkFileInputRef}
+        type="file"
+        accept="video/*,audio/*,image/*"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            void handleRelinkFilePicked(file);
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
         ref={projectFileInputRef}
         type="file"
         accept=".json,application/json"
@@ -926,12 +1292,18 @@ export function VideoEditorApp() {
           const file = e.target.files?.[0];
           if (!file) return;
           try {
-            const parsed = JSON.parse(await file.text());
+            const parsed = JSON.parse(await file.text()) as EditorState;
             if (parsed?.sequences?.length) {
-              store.hydrateState(parsed);
-              playbackClock.pause();
-              playbackClock.seek(0, true);
-              showToast(`Loaded project ${parsed.projectName || file.name}`);
+              await persistCurrentProjectNow(false);
+              const importedId = uid('proj');
+              await saveProjectToVault(importedId, parsed, 0);
+              await applyLoadedProject(
+                importedId,
+                parsed,
+                0,
+                `Imported project "${parsed.projectName || file.name}"`
+              );
+              await refreshProjectCount();
             }
           } catch {
             showToast('Invalid project JSON file');
@@ -943,6 +1315,8 @@ export function VideoEditorApp() {
       <TopBar
         projectName={state.projectName}
         saveStatus={saveStatus}
+        lastSavedAt={lastSavedAt}
+        projectCount={projectCount}
         fps={activeSequence.fps}
         snapping={snapping}
         safeGuides={safeGuides}
@@ -957,6 +1331,15 @@ export function VideoEditorApp() {
         showLeftPanel={!leftCollapsed}
         showInspector={showInspector}
         onRenameProject={store.setProjectName}
+        onSaveNow={() => {
+          void persistCurrentProjectNow(true);
+        }}
+        onOpenProjects={() => {
+          void persistCurrentProjectNow(false).then(() => setProjectsOpen(true));
+        }}
+        onNewProject={() => {
+          void handleCreateNewProject();
+        }}
         onImportClick={() => fileInputRef.current?.click()}
         onNewSequence={() => {
           playbackClock.pause();
@@ -964,7 +1347,6 @@ export function VideoEditorApp() {
           playbackClock.seek(0, true);
         }}
         onResetProject={() => {
-          clearSavedProject();
           store.resetProject();
           playbackClock.pause();
           playbackClock.seek(10.1, true);
@@ -993,14 +1375,7 @@ export function VideoEditorApp() {
         onOpenCommandPalette={() => setPaletteOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onExportProjectJson={() => {
-          const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `${state.projectName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'ProjectOne'}.concat.json`;
-          a.click();
-          URL.revokeObjectURL(url);
-          showToast('Saved project file (.concat.json)');
+          void handleExportProjectJsonById(activeProjectIdRef.current);
         }}
         onImportProjectJson={() => projectFileInputRef.current?.click()}
       />
@@ -1019,6 +1394,7 @@ export function VideoEditorApp() {
             store.addMediaToTimeline(media, playbackClock.time);
             showToast(`Added ${media.name} to timeline`);
           }}
+          onRelinkMedia={handleTriggerRelinkMedia}
           onAddTextPreset={(presetId) => {
             store.addTextPresetToTimeline(presetId, playbackClock.time);
             showToast('Added caption clip');
@@ -1207,6 +1583,19 @@ export function VideoEditorApp() {
         onFitTimeline={handleFitTimeline}
         onDropLibraryItem={handleDropLibraryItem}
       />
+
+      {projectsOpen && (
+        <ProjectsModal
+          activeProjectId={activeProjectId}
+          onClose={() => setProjectsOpen(false)}
+          onOpenProject={handleOpenVaultProject}
+          onCreateProject={handleCreateNewProject}
+          onDuplicateProject={handleDuplicateVaultProject}
+          onDeleteProject={handleDeleteVaultProject}
+          onExportProjectJsonById={handleExportProjectJsonById}
+          onImportProjectJson={() => projectFileInputRef.current?.click()}
+        />
+      )}
 
       {exportOpen && (
         <ExportModal

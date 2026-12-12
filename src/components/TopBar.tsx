@@ -4,8 +4,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Command,
+  FolderOpen,
   History,
   LayoutGrid,
+  Save,
   SlidersHorizontal,
   Upload,
 } from 'lucide-react';
@@ -13,7 +15,9 @@ import type { HistoryLogEntry } from '../hooks/useEditorStore';
 
 interface TopBarProps {
   projectName: string;
-  saveStatus: 'saved' | 'saving';
+  saveStatus: 'saved' | 'saving' | 'error';
+  lastSavedAt?: number | null;
+  projectCount?: number;
   fps: number;
   snapping: boolean;
   safeGuides: boolean;
@@ -25,6 +29,9 @@ interface TopBarProps {
   showLeftPanel: boolean;
   showInspector: boolean;
   onRenameProject: (name: string) => void;
+  onSaveNow: () => void;
+  onOpenProjects: () => void;
+  onNewProject: () => void;
   onImportClick: () => void;
   onNewSequence: () => void;
   onResetProject: () => void;
@@ -53,6 +60,8 @@ type OpenMenu = 'file' | 'edit' | 'view' | 'history' | 'layout' | 'settings' | n
 export function TopBar({
   projectName,
   saveStatus,
+  lastSavedAt,
+  projectCount,
   fps,
   snapping,
   safeGuides,
@@ -64,6 +73,9 @@ export function TopBar({
   showLeftPanel,
   showInspector,
   onRenameProject,
+  onSaveNow,
+  onOpenProjects,
+  onNewProject,
   onImportClick,
   onNewSequence,
   onResetProject,
@@ -137,6 +149,18 @@ export function TopBar({
             </button>
             {openMenu === 'file' && (
               <div className="dropdown-menu">
+                <button className="dropdown-item" onClick={() => { setOpenMenu(null); onOpenProjects(); }}>
+                  <span>Projects Hub…</span>
+                  <span className="dropdown-shortcut">⌘O</span>
+                </button>
+                <button className="dropdown-item" onClick={() => { setOpenMenu(null); onNewProject(); }}>
+                  <span>New Blank Project</span>
+                </button>
+                <button className="dropdown-item" onClick={() => { setOpenMenu(null); onSaveNow(); }}>
+                  <span>Save Project Now</span>
+                  <span className="dropdown-shortcut">⌘S</span>
+                </button>
+                <div className="dropdown-divider" />
                 <button className="dropdown-item" onClick={() => { setOpenMenu(null); onImportClick(); }}>
                   <span>Import Media…</span>
                   <span className="dropdown-shortcut">⌘I</span>
@@ -147,10 +171,10 @@ export function TopBar({
                 </button>
                 <div className="dropdown-divider" />
                 <button className="dropdown-item" onClick={() => { setOpenMenu(null); onExportProjectJson(); }}>
-                  <span>Save Project File (.json)</span>
+                  <span>Export Project File (.json)</span>
                 </button>
                 <button className="dropdown-item" onClick={() => { setOpenMenu(null); onImportProjectJson(); }}>
-                  <span>Open Project File…</span>
+                  <span>Import Project File…</span>
                 </button>
                 <div className="dropdown-divider" />
                 <button className="dropdown-item" onClick={() => { setOpenMenu(null); onOpenExport(); }}>
@@ -244,8 +268,18 @@ export function TopBar({
         </nav>
       </div>
 
-      {/* Center: Inline Editable Project Title + Save Status */}
+      {/* Center: Projects Switcher + Inline Editable Project Title + Live Vault Save Status */}
       <div className="top-bar-center">
+        <button
+          className="compact-select-btn"
+          style={{ height: 22, padding: '0 8px', gap: 5, fontSize: 11 }}
+          title="Open Projects Hub (⌘O)"
+          onClick={onOpenProjects}
+        >
+          <FolderOpen size={11.5} color="#f26353" />
+          <span>Projects{projectCount && projectCount > 1 ? ` (${projectCount})` : ''}</span>
+        </button>
+
         {editingTitle ? (
           <input
             className="project-title-input"
@@ -270,9 +304,36 @@ export function TopBar({
             {projectName}
           </button>
         )}
-        <span className="project-status">
-          {saveStatus === 'saving' ? 'Saving…' : 'Saved'}
-        </span>
+
+        <button
+          type="button"
+          className="project-status"
+          onClick={onSaveNow}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            cursor: 'pointer',
+            color:
+              saveStatus === 'error'
+                ? '#fca5a5'
+                : saveStatus === 'saving'
+                ? '#fcd34d'
+                : 'var(--text-muted)',
+          }}
+          title={
+            saveStatus === 'error'
+              ? 'Browser storage quota error — click to retry saving'
+              : lastSavedAt
+              ? `Saved to browser vault at ${new Date(lastSavedAt).toLocaleTimeString()} — click or press ⌘S to save now`
+              : 'Auto-saved to browser vault — click or press ⌘S to save now'
+          }
+        >
+          <Save size={10} />
+          <span>
+            {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save Failed' : 'Saved'}
+          </span>
+        </button>
       </div>
 
       {/* Right: Quick Search ⌘K, Photoshop History Stack, Layout, Settings, Clean White Export CTA */}
