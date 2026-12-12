@@ -1,6 +1,7 @@
 import { Muxer, ArrayBufferTarget, StreamTarget } from 'mp4-muxer';
 import type { MediaItem, Sequence, TimelineClip } from '../types/editor';
 import { HybridCompositor } from '../engine/webgpuCompositor';
+import { aiSegmentationEngine } from '../engine/aiSegmentation';
 import { audioEngine } from './audioEngine';
 import { mediaCache } from './mediaLoader';
 import { clampEvenDimension } from '../data/resolutionPresets';
@@ -870,6 +871,9 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
         await videoPool.syncAndWait(seqTime);
         if (shouldAbort()) break;
 
+        await aiSegmentationEngine.ensureExportMasksReady(sequence, seqTime, mediaMap);
+        if (shouldAbort()) break;
+
         compositor.render(w, h, sequence, seqTime, mediaMap, {
           isPlaying: false,
           exactSeek: true,
@@ -973,6 +977,7 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
       throw err;
     } finally {
       videoPool.dispose();
+      aiSegmentationEngine.invalidateAllAiMattes();
       try {
         if (videoEncoder.state !== 'closed') videoEncoder.close();
       } catch {

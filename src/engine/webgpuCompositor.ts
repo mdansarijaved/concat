@@ -16,6 +16,7 @@ import {
 } from '../utils/compositor';
 import { evaluateClipEffectIntensity, evaluateClipTransform } from './keyframes';
 import { aggregateEffectsAtTime, applyGradeToPixelBuffer } from './gradeUtils';
+import { aiSegmentationEngine } from './aiSegmentation';
 import { WebGL2Compositor } from './webgl2Compositor';
 
 function parseHexColorRgb(hex: string): [number, number, number] {
@@ -45,12 +46,20 @@ struct LayerUniforms {
   chroma1: vec4<f32>,
   // x: maskCx, y: maskCy, z: maskRx, w: maskRy
   mask0: vec4<f32>,
-  // x: maskMode (0=none,1=ellipse,2=rect,3=linear), y: maskRotRad, z: maskFeather (0..1), w: maskInvert (0/1)
+  // x: maskMode (0=none,1=ellipse,2=rect,3=linear,4=polygon), y: maskRotRad, z: maskFeather (0..1), w: maskInvert (0/1)
   mask1: vec4<f32>,
+  // x: aiEnabled (0/1), y: aiMode (0=transparent,1=color,2=blur), z: aiLow, w: aiHigh
+  ai0: vec4<f32>,
+  // x: bgR, y: bgG, z: bgB, w: aiBlurUv
+  ai1: vec4<f32>,
+  // x: aiInvert (0/1), y: polyEnabled (0/1), z: polyInvert (0/1), w: reserved
+  ai2: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: LayerUniforms;
 @group(0) @binding(1) var texSampler: sampler;
+@group(0) @binding(3) var aiMaskTex: texture_2d<f32>;
+@group(0) @binding(4) var polyMaskTex: texture_2d<f32>;
 
 struct VSOut {
   @builtin(position) pos: vec4<f32>,
@@ -143,7 +152,7 @@ fn applyCropAndChroma(inCol: vec4<f32>, uv: vec2<f32>, screenUv: vec2<f32>) -> v
 
   // GPU Shape Mask / Power Window (Ellipse, Rectangle, Linear Gradient + Feather + Invert)
   let maskMode = i32(round(u.mask1.x));
-  if (maskMode > 0) {
+  if (maskMode >= 1 && maskMode <= 3) {
     let aspect = u.transition.w;
     let rel = screenUv - u.mask0.xy;
     let p = vec2<f32>(rel.x * aspect, rel.y);
@@ -171,6 +180,15 @@ fn applyCropAndChroma(inCol: vec4<f32>, uv: vec2<f32>, screenUv: vec2<f32>) -> v
       mAlpha = 1.0 - mAlpha;
     }
     alpha *= mAlpha;
+  }
+
+  // Custom Freehand / Polygon Pen Mask (screen-space feathered GPU matte)
+  if (u.ai2.y > 0.5) {
+    var pAlpha = textureSampleLevel(polyMaskTex, texSampler, screenUv, 0.0).r;
+    if (u.ai2.z > 0.5) {
+      pAlpha = 1.0 - pAlpha;
+    }
+    alpha *= pAlpha;
   }
 
   return vec4<f32>(rgb, alpha);
@@ -201,6 +219,40 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     col = acc;
   }
 
+  // On-Device AI Auto Cutout / Magic Mask (Transparent Cutout, Studio Color BG, or Portrait Bokeh Blur)
+  if (u.ai0.x > 0.5) {
+    let rawConf = textureSampleLevel(aiMaskTex, texSampler, in.uv, 0.0).r;
+    var fg = smoothstep(u.ai0.z, u.ai0.w, rawConf);
+    if (u.ai2.x > 0.5) {
+      fg = 1.0 - fg;
+    }
+    let aiMode = i32(round(u.ai0.y));
+    if (aiMode == 0) {
+      col.a *= fg;
+    } else if (aiMode == 1) {
+      col = vec4<f32>(mix(u.ai1.xyz, col.rgb, fg), col.a);
+    } else if (aiMode == 2 && fg < 0.995) {
+      let r1 = u.ai1.w;
+      let r2 = r1 * 0.52;
+      let ax1 = r1 / max(0.5, u.transition.w);
+      let ax2 = r2 / max(0.5, u.transition.w);
+      var bAcc = col.rgb * 0.10;
+      bAcc += textureSampleLevel(layerTex, texSampler, clamp(in.uv + vec2<f32>( ax1,  0.0), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.08;
+      bAcc += textureSampleLevel(layerTex, texSampler, clamp(in.uv + vec2<f32>(-ax1,  0.0), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.08;
+      bAcc += textureSampleLevel(layerTex, texSampler, clamp(in.uv + vec2<f32>( 0.0,   r1), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.08;
+      bAcc += textureSampleLevel(layerTex, texSampler, clamp(in.uv + vec2<f32>( 0.0,  -r1), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.08;
+      bAcc += textureSampleLevel(layerTex, texSampler, clamp(in.uv + vec2<f32>( ax1 * 0.707,  r1 * 0.707), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.07;
+      bAcc += textureSampleLevel(layerTex, texSampler, clamp(in.uv + vec2<f32>(-ax1 * 0.707,  r1 * 0.707), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.07;
+      bAcc += textureSampleLevel(layerTex, texSampler, clamp(in.uv + vec2<f32>( ax1 * 0.707, -r1 * 0.707), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.07;
+      bAcc += textureSampleLevel(layerTex, texSampler, clamp(in.uv + vec2<f32>(-ax1 * 0.707, -r1 * 0.707), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.07;
+      bAcc += textureSampleLevel(layerTex, texSampler, clamp(in.uv + vec2<f32>( ax2,  r2), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.075;
+      bAcc += textureSampleLevel(layerTex, texSampler, clamp(in.uv + vec2<f32>(-ax2,  r2), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.075;
+      bAcc += textureSampleLevel(layerTex, texSampler, clamp(in.uv + vec2<f32>( ax2, -r2), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.075;
+      bAcc += textureSampleLevel(layerTex, texSampler, clamp(in.uv + vec2<f32>(-ax2, -r2), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.075;
+      col = vec4<f32>(mix(bAcc, col.rgb, fg), col.a);
+    }
+  }
+
   let res = applyCropAndChroma(col, in.uv, in.screenUv);
   if (res.a <= 0.001) { discard; }
   return res;
@@ -225,6 +277,40 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     acc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>(0.0,  o)) * 0.18;
     acc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>(0.0, -o)) * 0.18;
     col = acc;
+  }
+
+  // On-Device AI Auto Cutout / Magic Mask on Zero-Copy Hardware Video Texture
+  if (u.ai0.x > 0.5) {
+    let rawConf = textureSampleLevel(aiMaskTex, texSampler, in.uv, 0.0).r;
+    var fg = smoothstep(u.ai0.z, u.ai0.w, rawConf);
+    if (u.ai2.x > 0.5) {
+      fg = 1.0 - fg;
+    }
+    let aiMode = i32(round(u.ai0.y));
+    if (aiMode == 0) {
+      col.a *= fg;
+    } else if (aiMode == 1) {
+      col = vec4<f32>(mix(u.ai1.xyz, col.rgb, fg), col.a);
+    } else if (aiMode == 2 && fg < 0.995) {
+      let r1 = u.ai1.w;
+      let r2 = r1 * 0.52;
+      let ax1 = r1 / max(0.5, u.transition.w);
+      let ax2 = r2 / max(0.5, u.transition.w);
+      var bAcc = col.rgb * 0.10;
+      bAcc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>( ax1,  0.0)).rgb * 0.08;
+      bAcc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>(-ax1,  0.0)).rgb * 0.08;
+      bAcc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>( 0.0,   r1)).rgb * 0.08;
+      bAcc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>( 0.0,  -r1)).rgb * 0.08;
+      bAcc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>( ax1 * 0.707,  r1 * 0.707)).rgb * 0.07;
+      bAcc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>(-ax1 * 0.707,  r1 * 0.707)).rgb * 0.07;
+      bAcc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>( ax1 * 0.707, -r1 * 0.707)).rgb * 0.07;
+      bAcc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>(-ax1 * 0.707, -r1 * 0.707)).rgb * 0.07;
+      bAcc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>( ax2,  r2)).rgb * 0.075;
+      bAcc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>(-ax2,  r2)).rgb * 0.075;
+      bAcc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>( ax2, -r2)).rgb * 0.075;
+      bAcc += textureSampleBaseClampToEdge(layerTex, texSampler, in.uv + vec2<f32>(-ax2, -r2)).rgb * 0.075;
+      col = vec4<f32>(mix(bAcc, col.rgb, fg), col.a);
+    }
   }
 
   let res = applyCropAndChroma(col, in.uv, in.screenUv);
@@ -787,9 +873,10 @@ export class HybridCompositor {
   private postBindGroup: GPUBindGroup | null = null;
   private gradeUniformBuf: GPUBuffer | null = null;
   private gradeScratch = new Float32Array(76);
-  private layerScratch = new Float32Array(32);
+  private layerScratch = new Float32Array(44);
   private layerUniformPool: GPUBuffer[] = [];
   private sceneTexture: GPUTexture | null = null;
+  private whiteMaskTexture: GPUTexture | null = null;
   private curveLutTexture: GPUTexture | null = null;
   private lut3dTexture: GPUTexture | null = null;
   private lut3dTexSize = 0;
@@ -982,12 +1069,26 @@ export class HybridCompositor {
     });
     this.lut3dTexSize = 2;
 
+    this.whiteMaskTexture?.destroy();
+    this.whiteMaskTexture = device.createTexture({
+      label: 'WhiteMask1x1',
+      size: [1, 1],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture(
+      { texture: this.whiteMaskTexture },
+      new Uint8Array([255, 255, 255, 255]),
+      { bytesPerRow: 4 },
+      [1, 1]
+    );
+
     this.layerUniformPool = [];
     for (let i = 0; i < 16; i++) {
       this.layerUniformPool.push(
         device.createBuffer({
           label: `LayerUniform_${i}`,
-          size: 128, // 8 * vec4<f32> = 128 bytes
+          size: 176, // 11 * vec4<f32> = 176 bytes
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         })
       );
@@ -1487,7 +1588,71 @@ export class HybridCompositor {
           ? 1
           : mk.mode === 'rectangle'
           ? 2
-          : 3;
+          : mk.mode === 'linear'
+          ? 3
+          : 4;
+
+      // Upload optional AI Auto Cutout matte & Custom Pen / Polygon matte to GPU
+      const whiteMaskView = this.whiteMaskTexture!.createView();
+      let aiMaskView = whiteMaskView;
+      let aiActive = false;
+      const ai = clip.aiCutout;
+      if (ai?.enabled) {
+        const aiSource =
+          loaded.kind === 'video' && loaded.videoEl && loaded.videoEl.readyState >= 2
+            ? loaded.videoEl
+            : loaded.imageEl && loaded.ready
+            ? loaded.imageEl
+            : loaded.fallbackImageEl && loaded.fallbackImageEl.complete
+            ? loaded.fallbackImageEl
+            : null;
+        if (aiSource) {
+          const matte = aiSegmentationEngine.getAiMaskCanvas(clip.id, aiSource, sourceTime, {
+            isPlaying: options?.isPlaying,
+            isExport: options?.isExport,
+          });
+          if (matte && matte.ready) {
+            const uploadedMatte = this.uploadExternalSourceTexture(
+              `aimask_${clip.id}`,
+              matte.canvas,
+              matte.canvas.width,
+              matte.canvas.height,
+              matte.hash
+            );
+            if (uploadedMatte) {
+              aiMaskView = uploadedMatte.texture.createView();
+              aiActive = true;
+            }
+          }
+        }
+      }
+
+      let polyMaskView = whiteMaskView;
+      let polyActive = false;
+      if (mk && mk.mode === 'polygon' && mk.points && mk.points.length >= 3) {
+        const poly = aiSegmentationEngine.getPolygonMaskCanvas(clip.id, mk, canvasAspect);
+        if (poly) {
+          const uploadedPoly = this.uploadExternalSourceTexture(
+            `polymask_${clip.id}`,
+            poly.canvas,
+            poly.canvas.width,
+            poly.canvas.height,
+            poly.hash
+          );
+          if (uploadedPoly) {
+            polyMaskView = uploadedPoly.texture.createView();
+            polyActive = true;
+          }
+        }
+      }
+
+      const aiModeNum = ai?.mode === 'color' ? 1 : ai?.mode === 'blur' ? 2 : 0;
+      const aiThresh = clamp((ai?.threshold ?? 50) / 100, 0.08, 0.92);
+      const aiFeatherHalf = clamp((ai?.feather ?? 22) / 100, 0.01, 1) * 0.34;
+      const aiLow = clamp(aiThresh - aiFeatherHalf, 0.0, 0.98);
+      const aiHigh = clamp(Math.max(aiLow + 0.015, aiThresh + aiFeatherHalf), 0.02, 1.0);
+      const [bgR, bgG, bgB] = parseHexColorRgb(ai?.bgColor || '#0a0a0a');
+      const aiBlurUv = clamp((ai?.blurStrength ?? 55) / 100, 0.05, 1) * 0.026;
 
       const uBuf = this.layerUniformPool[uniformCursor++];
       const ls = this.layerScratch;
@@ -1499,6 +1664,9 @@ export class HybridCompositor {
       ls[20] = clamp((ck?.similarity ?? 34) / 100, 0.02, 0.85); ls[21] = clamp((ck?.smoothness ?? 14) / 100, 0.01, 0.5); ls[22] = clamp((ck?.spill ?? 45) / 100, 0, 1); ls[23] = clamp(crop.radius / 100, 0, 0.5);
       ls[24] = mk?.cx ?? 0.5; ls[25] = mk?.cy ?? 0.5; ls[26] = clamp(mk?.rx ?? 0.35, 0.04, 0.98); ls[27] = clamp(mk?.ry ?? 0.35, 0.04, 0.98);
       ls[28] = maskModeNum; ls[29] = ((mk?.rotation ?? 0) * Math.PI) / 180; ls[30] = clamp((mk?.feather ?? 15) / 100, 0, 1); ls[31] = mk?.invert ? 1 : 0;
+      ls[32] = aiActive ? 1 : 0; ls[33] = aiModeNum; ls[34] = aiLow; ls[35] = aiHigh;
+      ls[36] = bgR; ls[37] = bgG; ls[38] = bgB; ls[39] = aiBlurUv;
+      ls[40] = ai?.invert ? 1 : 0; ls[41] = polyActive ? 1 : 0; ls[42] = mk?.invert ? 1 : 0; ls[43] = 0;
       device.queue.writeBuffer(uBuf, 0, ls);
 
       const blendMode = tr.blendMode || 'normal';
@@ -1510,6 +1678,8 @@ export class HybridCompositor {
             { binding: 0, resource: { buffer: uBuf } },
             { binding: 1, resource: sampler },
             { binding: 2, resource: externalTex },
+            { binding: 3, resource: aiMaskView },
+            { binding: 4, resource: polyMaskView },
           ],
         });
         scenePass.setPipeline(pipe);
@@ -1523,6 +1693,8 @@ export class HybridCompositor {
             { binding: 0, resource: { buffer: uBuf } },
             { binding: 1, resource: sampler },
             { binding: 2, resource: cachedImg.texture.createView() },
+            { binding: 3, resource: aiMaskView },
+            { binding: 4, resource: polyMaskView },
           ],
         });
         scenePass.setPipeline(pipe);
@@ -1612,12 +1784,15 @@ export class HybridCompositor {
       ts[24] = 0.5; ts[25] = 0.5; ts[26] = 0.35; ts[27] = 0.35;
       device.queue.writeBuffer(uBuf, 0, ts);
 
+      const textWhiteMaskView = this.whiteMaskTexture!.createView();
       const bg = device.createBindGroup({
         layout: this.textOverlayPipeline!.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: { buffer: uBuf } },
           { binding: 1, resource: sampler },
           { binding: 2, resource: uploaded.cached.texture.createView() },
+          { binding: 3, resource: textWhiteMaskView },
+          { binding: 4, resource: textWhiteMaskView },
         ],
       });
       finalPass.setPipeline(this.textOverlayPipeline!);
@@ -1634,6 +1809,7 @@ export class HybridCompositor {
     this.webgl2?.dispose();
     this.webgl2 = null;
     this.sceneTexture?.destroy();
+    this.whiteMaskTexture?.destroy();
     this.curveLutTexture?.destroy();
     this.lut3dTexture?.destroy();
     this.imageTexCache.forEach((v) => v.texture.destroy());

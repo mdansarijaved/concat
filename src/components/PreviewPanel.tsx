@@ -38,6 +38,7 @@ import { evaluateClipTransform, upsertOrRemoveKeyframe } from '../engine/keyfram
 import { playbackClock } from '../engine/playbackClock';
 import { StereoBroadcastMeter } from './StereoBroadcastMeter';
 import { HybridCompositor } from '../engine/webgpuCompositor';
+import { aiSegmentationEngine } from '../engine/aiSegmentation';
 import { aggregateEffectsAtTime, applyGradeToPixelBuffer } from '../engine/gradeUtils';
 import { renderCompositeFrame as renderCanvas2DFrame } from '../utils/compositor';
 import { audioEngine } from '../utils/audioEngine';
@@ -416,13 +417,17 @@ export function PreviewPanel({
     syncOverlayDom(playbackClock.time);
   }, [selectedClip, showTransformGizmo, displayBox, syncOverlayDom]);
 
-  // Trigger re-render when media assets or web fonts finish loading
+  // Trigger re-render when media assets, AI cutout mattes, or web fonts finish loading
   useEffect(() => {
-    const unsub = mediaCache.subscribe(() => setMediaRevision((r) => r + 1));
+    const unsubMedia = mediaCache.subscribe(() => setMediaRevision((r) => r + 1));
+    const unsubAi = aiSegmentationEngine.subscribe(() => setMediaRevision((r) => r + 1));
     if (typeof document !== 'undefined' && document.fonts) {
       document.fonts.ready.then(() => setMediaRevision((r) => r + 1));
     }
-    return unsub;
+    return () => {
+      unsubMedia();
+      unsubAi();
+    };
   }, []);
 
   // Measure available stage container
@@ -1548,12 +1553,129 @@ export function PreviewPanel({
             </>
           )}
 
-          {/* Direct On-Canvas DaVinci Power Window / GPU Shape Mask Gizmo */}
+          {/* Direct On-Canvas DaVinci Power Window / Freehand Pen Mask Gizmo */}
           {activeSelectedVideoClip &&
             activeSelectedVideoClip.mask &&
             activeSelectedVideoClip.mask.mode !== 'none' &&
             !splitCompare && (() => {
               const mk = activeSelectedVideoClip.mask;
+              const clipId = activeSelectedVideoClip.id;
+
+              // Interactive Freehand / Polygon Pen Mask Editor
+              if (mk.mode === 'polygon') {
+                const pts = mk.points && mk.points.length >= 3
+                  ? mk.points
+                  : [
+                      { x: 0.5, y: 0.14 },
+                      { x: 0.82, y: 0.5 },
+                      { x: 0.5, y: 0.86 },
+                      { x: 0.18, y: 0.5 },
+                    ];
+
+                const insertPointOnClick = (e: React.MouseEvent<SVGSVGElement>) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const nx = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0.01, 0.99);
+                  const ny = clamp((e.clientY - rect.top) / Math.max(1, rect.height), 0.01, 0.99);
+
+                  // Insert vertex along the closest polygon edge for intuitive rotoscoping
+                  let bestIdx = pts.length;
+                  let bestDist = Infinity;
+                  for (let i = 0; i < pts.length; i++) {
+                    const a = pts[i];
+                    const b = pts[(i + 1) % pts.length];
+                    const abx = b.x - a.x;
+                    const aby = b.y - a.y;
+                    const abLenSq = Math.max(1e-6, abx * abx + aby * aby);
+                    const t = clamp(((nx - a.x) * abx + (ny - a.y) * aby) / abLenSq, 0, 1);
+                    const px = a.x + t * abx;
+                    const py = a.y + t * aby;
+                    const d = Math.hypot(nx - px, ny - py);
+                    if (d < bestDist) {
+                      bestDist = d;
+                      bestIdx = i + 1;
+                    }
+                  }
+                  const nextPts = [...pts.slice(0, bestIdx), { x: nx, y: ny }, ...pts.slice(bestIdx)];
+                  onUpdateClip(clipId, (c) => ({ ...c, mask: { ...mk, points: nextPts } }), true);
+                };
+
+                const startVertexDrag = (e: React.MouseEvent, index: number) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  onCommitDragHistory('Pen Mask · Move Vertex');
+                  const shell = canvasHostRef.current?.getBoundingClientRect();
+                  if (!shell) return;
+                  const origPts = pts.map((p) => ({ ...p }));
+                  const onMove = (ev: MouseEvent) => {
+                    const nx = clamp((ev.clientX - shell.left) / Math.max(1, shell.width), 0.0, 1.0);
+                    const ny = clamp((ev.clientY - shell.top) / Math.max(1, shell.height), 0.0, 1.0);
+                    const nextPts = origPts.map((p, i) => (i === index ? { x: nx, y: ny } : p));
+                    setMaskHudText(`Vertex #${index + 1} (${Math.round(nx * 100)}%, ${Math.round(ny * 100)}%)`);
+                    onUpdateClip(clipId, (c) => ({ ...c, mask: { ...mk, points: nextPts } }), false);
+                  };
+                  const onUp = () => {
+                    setMaskHudText(null);
+                    window.removeEventListener('mousemove', onMove);
+                    window.removeEventListener('mouseup', onUp);
+                  };
+                  window.addEventListener('mousemove', onMove);
+                  window.addEventListener('mouseup', onUp);
+                };
+
+                const removeVertex = (e: React.MouseEvent, index: number) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  if (pts.length <= 3) return;
+                  const nextPts = pts.filter((_, i) => i !== index);
+                  onUpdateClip(clipId, (c) => ({ ...c, mask: { ...mk, points: nextPts } }), true);
+                };
+
+                const polyStr = pts
+                  .map((p) => `${(p.x * displayBox.width).toFixed(1)},${(p.y * displayBox.height).toFixed(1)}`)
+                  .join(' ');
+
+                return (
+                  <svg
+                    width={displayBox.width}
+                    height={displayBox.height}
+                    onClick={insertPointOnClick}
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      zIndex: 23,
+                      pointerEvents: 'all',
+                      cursor: 'crosshair',
+                      overflow: 'visible',
+                    }}
+                  >
+                    <polygon
+                      points={polyStr}
+                      fill="rgba(245, 158, 11, 0.06)"
+                      stroke="#f59e0b"
+                      strokeWidth={1.6}
+                      strokeDasharray="5 3"
+                    />
+                    {pts.map((pt, idx) => (
+                      <circle
+                        key={idx}
+                        cx={pt.x * displayBox.width}
+                        cy={pt.y * displayBox.height}
+                        r={5}
+                        fill="#141414"
+                        stroke="#f59e0b"
+                        strokeWidth={1.8}
+                        style={{ cursor: 'move' }}
+                        onClick={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => startVertexDrag(e, idx)}
+                        onDoubleClick={(e) => removeVertex(e, idx)}
+                      >
+                        <title>Drag to reshape · Double-click to remove point</title>
+                      </circle>
+                    ))}
+                  </svg>
+                );
+              }
+
               const cxPx = mk.cx * displayBox.width;
               const cyPx = mk.cy * displayBox.height;
               const rxPx = mk.rx * displayBox.width;

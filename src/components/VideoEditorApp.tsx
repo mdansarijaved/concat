@@ -971,6 +971,32 @@ export function VideoEditorApp() {
         },
       },
       {
+        id: 'ai-auto-cutout',
+        category: 'Mask',
+        label: 'Toggle AI Auto Cutout (Remove Background)',
+        run: () => {
+          const targetVid =
+            (selectedClip?.type === 'video' ? selectedClip : null) ||
+            activeSequence.clips.find((c) => c.type === 'video');
+          if (!targetVid) return;
+          const isOn = Boolean(targetVid.aiCutout?.enabled);
+          store.updateClip(targetVid.id, (c) => ({
+            ...c,
+            aiCutout: {
+              mode: c.aiCutout?.mode ?? 'transparent',
+              threshold: c.aiCutout?.threshold ?? 50,
+              feather: c.aiCutout?.feather ?? 22,
+              blurStrength: c.aiCutout?.blurStrength ?? 58,
+              bgColor: c.aiCutout?.bgColor ?? '#0a0a0a',
+              invert: c.aiCutout?.invert ?? false,
+              enabled: !isOn,
+            },
+          }));
+          store.selectClips([targetVid.id]);
+          showToast(isOn ? 'Disabled AI Auto Cutout' : 'Enabled AI Auto Cutout (On-Device GPU)');
+        },
+      },
+      {
         id: 'ellipse-power-window',
         category: 'Mask',
         label: 'Toggle Ellipse GPU Shape Mask (Power Window)',

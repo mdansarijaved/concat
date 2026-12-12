@@ -121,7 +121,12 @@ export interface ChromaKeyProps {
   spill: number; // 0..100
 }
 
-export type MaskMode = 'none' | 'ellipse' | 'rectangle' | 'linear';
+export type MaskMode = 'none' | 'ellipse' | 'rectangle' | 'linear' | 'polygon';
+
+export interface MaskPoint {
+  x: number; // 0..1 normalized screen X
+  y: number; // 0..1 normalized screen Y
+}
 
 export interface MaskProps {
   mode: MaskMode;
@@ -131,6 +136,19 @@ export interface MaskProps {
   ry: number; // 0.05..0.95 normalized half-height
   rotation: number; // -180..180 degrees
   feather: number; // 0..100 (%)
+  invert: boolean;
+  points?: MaskPoint[]; // used when mode === 'polygon'
+}
+
+export type AiCutoutMode = 'transparent' | 'blur' | 'color';
+
+export interface AiCutoutProps {
+  enabled: boolean;
+  mode: AiCutoutMode;
+  threshold: number; // 10..90 (default 50)
+  feather: number; // 0..100 (default 22)
+  blurStrength: number; // 0..100 (default 55)
+  bgColor: string; // hex e.g. '#0a0a0a'
   invert: boolean;
 }
 
@@ -230,6 +248,7 @@ export interface TimelineClip {
   transform?: TransformProps;
   chromaKey?: ChromaKeyProps;
   mask?: MaskProps;
+  aiCutout?: AiCutoutProps;
   effect?: EffectProps;
   audio?: AudioProps;
   transitionIn?: ClipTransition;

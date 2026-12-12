@@ -22,16 +22,20 @@ import {
   findResolutionPreset,
 } from '../data/resolutionPresets';
 import {
+  AiCutoutMode,
+  AiCutoutProps,
   AnimatableProp,
   BlendMode,
   EffectPresetId,
   MaskMode,
+  MaskPoint,
   MaskProps,
   MediaItem,
   Sequence,
   TimelineClip,
   TransitionType,
 } from '../types/editor';
+import { aiSegmentationEngine } from '../engine/aiSegmentation';
 import {
   createEffectFromPreset,
   DEFAULT_TEXT_STYLE,
@@ -149,8 +153,16 @@ export function InspectorPanel({
   const [hslOpen, setHslOpen] = useState(true);
   const [opticalOpen, setOpticalOpen] = useState(true);
   const [cropOpen, setCropOpen] = useState(false);
+  const [aiCutoutOpen, setAiCutoutOpen] = useState(true);
+  const [aiStatus, setAiStatus] = useState(() => aiSegmentationEngine.getStatus());
   const [maskOpen, setMaskOpen] = useState(true);
   const [chromaOpen, setChromaOpen] = useState(false);
+
+  useEffect(() => {
+    return aiSegmentationEngine.subscribe(() => {
+      setAiStatus(aiSegmentationEngine.getStatus());
+    });
+  }, []);
   const [hexDraftColor, setHexDraftColor] = useState('ffffff');
   const [hexDraftBg, setHexDraftBg] = useState('000000');
   const [customSeqMode, setCustomSeqMode] = useState(false);
@@ -307,6 +319,7 @@ export function InspectorPanel({
                 transform: { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 },
                 chromaKey: undefined,
                 mask: undefined,
+                aiCutout: undefined,
                 keyframes: undefined,
               }));
             } else if (selectedClip.type === 'effect' && selectedClip.effect) {
@@ -1161,6 +1174,63 @@ export function InspectorPanel({
             );
           };
 
+          const ai: AiCutoutProps = selectedClip.aiCutout || {
+            enabled: false,
+            mode: 'transparent',
+            threshold: 50,
+            feather: 22,
+            blurStrength: 58,
+            bgColor: '#0a0a0a',
+            invert: false,
+          };
+          const patchAi = (patch: Partial<AiCutoutProps>, record = true) => {
+            const next = { ...ai, ...patch };
+            if (next.enabled) {
+              void aiSegmentationEngine.ensureInitialized();
+            }
+            onUpdateClip(selectedClip.id, (c) => ({ ...c, aiCutout: next }), record);
+          };
+
+          const PEN_PRESETS: { label: string; points: MaskPoint[] }[] = [
+            {
+              label: 'Diamond',
+              points: [
+                { x: 0.5, y: 0.14 },
+                { x: 0.82, y: 0.5 },
+                { x: 0.5, y: 0.86 },
+                { x: 0.18, y: 0.5 },
+              ],
+            },
+            {
+              label: 'Hexagon',
+              points: [
+                { x: 0.34, y: 0.16 },
+                { x: 0.66, y: 0.16 },
+                { x: 0.84, y: 0.5 },
+                { x: 0.66, y: 0.84 },
+                { x: 0.34, y: 0.84 },
+                { x: 0.16, y: 0.5 },
+              ],
+            },
+            {
+              label: 'Diagonal',
+              points: [
+                { x: 0.0, y: 0.0 },
+                { x: 0.68, y: 0.0 },
+                { x: 0.36, y: 1.0 },
+                { x: 0.0, y: 1.0 },
+              ],
+            },
+            {
+              label: 'Triangle',
+              points: [
+                { x: 0.5, y: 0.12 },
+                { x: 0.84, y: 0.86 },
+                { x: 0.16, y: 0.86 },
+              ],
+            },
+          ];
+
           return (
             <div className="inspector-section">
               <div className="inspector-section-toggle">Transform &amp; Keyframes</div>
@@ -1327,21 +1397,236 @@ export function InspectorPanel({
                 </>
               )}
 
-              {/* GPU Shape Mask / Power Window (DaVinci / Premiere / Photoshop) */}
+              {/* On-Device AI Auto Cutout / Background Removal (Magic Mask) */}
+              <div style={{ height: 1, background: 'var(--border-panel)', margin: '4px 0' }} />
+              <button className="inspector-section-toggle" onClick={() => setAiCutoutOpen((v) => !v)}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
+                  <span>AI Auto Cutout</span>
+                  {ai.enabled && (
+                    <span
+                      style={{
+                        fontSize: 9,
+                        fontWeight: 700,
+                        padding: '1px 5px',
+                        borderRadius: 4,
+                        background:
+                          aiStatus.status === 'error'
+                            ? 'rgba(239, 68, 68, 0.2)'
+                            : aiStatus.status === 'ready'
+                            ? 'rgba(68, 181, 109, 0.18)'
+                            : 'rgba(245, 158, 11, 0.2)',
+                        color:
+                          aiStatus.status === 'error'
+                            ? '#fca5a5'
+                            : aiStatus.status === 'ready'
+                            ? '#86efac'
+                            : '#fcd34d',
+                      }}
+                    >
+                      {aiStatus.status === 'loading'
+                        ? 'Loading AI…'
+                        : aiStatus.status === 'ready'
+                        ? aiStatus.delegate
+                        : aiStatus.status === 'error'
+                        ? 'Error'
+                        : 'Local AI'}
+                    </span>
+                  )}
+                </span>
+                {aiCutoutOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
+              </button>
+              {aiCutoutOpen && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '2px 0 4px' }}>
+                  <div className="prop-row">
+                    <span className="prop-label">Remove Background</span>
+                    <ToggleSwitch
+                      checked={ai.enabled}
+                      onChange={(v) => patchAi({ enabled: v })}
+                      ariaLabel="Enable AI Background Removal"
+                    />
+                  </div>
+
+                  {ai.enabled && (
+                    <>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+                        {(
+                          [
+                            ['transparent', 'Cutout'],
+                            ['blur', 'Portrait Blur'],
+                            ['color', 'Color BG'],
+                          ] as [AiCutoutMode, string][]
+                        ).map(([modeId, modeLabel]) => {
+                          const active = ai.mode === modeId;
+                          return (
+                            <button
+                              key={modeId}
+                              type="button"
+                              className="anim-preset-chip"
+                              style={{
+                                justifyContent: 'center',
+                                padding: '4px 4px',
+                                borderColor: active ? '#e64b3c' : undefined,
+                                color: active ? '#f26353' : undefined,
+                                background: active ? 'rgba(230, 75, 60, 0.14)' : undefined,
+                              }}
+                              onClick={() => patchAi({ mode: modeId })}
+                            >
+                              {modeLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {ai.mode === 'blur' && (
+                        <div className="prop-row">
+                          <span className="prop-label">Bokeh Blur</span>
+                          <div className="prop-control">
+                            <input
+                              type="range"
+                              className="studio-range"
+                              min={10}
+                              max={100}
+                              value={Math.round(ai.blurStrength)}
+                              onDoubleClick={() => patchAi({ blurStrength: 58 })}
+                              onChange={(e) => patchAi({ blurStrength: Number(e.target.value) }, false)}
+                            />
+                            <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
+                              {Math.round(ai.blurStrength)}%
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {ai.mode === 'color' && (
+                        <div className="prop-row">
+                          <span className="prop-label">Backdrop</span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            {['#0a0a0a', '#ffffff', '#00d26a', '#1d4ed8', '#e64b3c'].map((hex) => (
+                              <button
+                                key={hex}
+                                type="button"
+                                title={hex}
+                                onClick={() => patchAi({ bgColor: hex })}
+                                style={{
+                                  width: 16,
+                                  height: 16,
+                                  borderRadius: 4,
+                                  background: hex,
+                                  border:
+                                    ai.bgColor.toLowerCase() === hex
+                                      ? '2px solid #f26353'
+                                      : '1px solid rgba(255,255,255,0.22)',
+                                  cursor: 'pointer',
+                                }}
+                              />
+                            ))}
+                            <label
+                              className="color-swatch-label"
+                              style={{ backgroundColor: ai.bgColor, width: 20, height: 20 }}
+                              title="Pick custom backdrop color"
+                            >
+                              <input
+                                type="color"
+                                className="color-swatch-input"
+                                value={ai.bgColor}
+                                onChange={(e) => patchAi({ bgColor: e.target.value }, false)}
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="prop-row">
+                        <span className="prop-label">Edge Choke</span>
+                        <div className="prop-control">
+                          <input
+                            type="range"
+                            className="studio-range"
+                            min={15}
+                            max={85}
+                            value={Math.round(ai.threshold)}
+                            onDoubleClick={() => patchAi({ threshold: 50 })}
+                            onChange={(e) => patchAi({ threshold: Number(e.target.value) }, false)}
+                          />
+                          <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
+                            {Math.round(ai.threshold)}%
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="prop-row">
+                        <span className="prop-label">Edge Feather</span>
+                        <div className="prop-control">
+                          <input
+                            type="range"
+                            className="studio-range"
+                            min={0}
+                            max={100}
+                            value={Math.round(ai.feather)}
+                            onDoubleClick={() => patchAi({ feather: 22 })}
+                            onChange={(e) => patchAi({ feather: Number(e.target.value) }, false)}
+                          />
+                          <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>
+                            {Math.round(ai.feather)}%
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="prop-row">
+                        <span className="prop-label">Invert Matte</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <ToggleSwitch
+                            checked={ai.invert}
+                            onChange={(v) => patchAi({ invert: v })}
+                            ariaLabel="Invert AI Cutout"
+                          />
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 20, height: 20 }}
+                            title="Reset AI Cutout settings"
+                            onClick={() =>
+                              patchAi({
+                                mode: 'transparent',
+                                threshold: 50,
+                                feather: 22,
+                                blurStrength: 58,
+                                bgColor: '#0a0a0a',
+                                invert: false,
+                              })
+                            }
+                          >
+                            <RotateCcw size={10.5} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {aiStatus.status === 'error' && aiStatus.error && (
+                        <div style={{ fontSize: 10, color: '#fca5a5', lineHeight: 1.35 }}>
+                          {aiStatus.error}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* GPU Shape Mask / Power Window + Freehand Pen Mask (DaVinci / Premiere / Photoshop) */}
               <div style={{ height: 1, background: 'var(--border-panel)', margin: '4px 0' }} />
               <button className="inspector-section-toggle" onClick={() => setMaskOpen((v) => !v)}>
-                <span>GPU Shape Mask (Power Window)</span>
+                <span>GPU Shape &amp; Pen Mask</span>
                 {maskOpen ? <ChevronDown size={13} color="var(--text-muted)" /> : <ChevronRight size={13} color="var(--text-muted)" />}
               </button>
               {maskOpen && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '2px 0 4px' }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 3 }}>
                     {(
                       [
                         ['none', 'Off'],
                         ['ellipse', 'Ellipse'],
                         ['rectangle', 'Rect'],
-                        ['linear', 'Gradient'],
+                        ['linear', 'Linear'],
+                        ['polygon', 'Pen'],
                       ] as [MaskMode, string][]
                     ).map(([mId, mLabel]) => {
                       const active = mask.mode === mId;
@@ -1352,18 +1637,45 @@ export function InspectorPanel({
                           className="anim-preset-chip"
                           style={{
                             justifyContent: 'center',
-                            padding: '4px 4px',
+                            padding: '4px 2px',
                             borderColor: active ? '#f59e0b' : undefined,
                             color: active ? '#f59e0b' : undefined,
                             background: active ? 'rgba(245, 158, 11, 0.12)' : undefined,
                           }}
-                          onClick={() => patchMask({ mode: mId })}
+                          onClick={() => {
+                            if (mId === 'polygon' && (!mask.points || mask.points.length < 3)) {
+                              patchMask({ mode: 'polygon', points: PEN_PRESETS[0].points });
+                            } else {
+                              patchMask({ mode: mId });
+                            }
+                          }}
                         >
                           {mLabel}
                         </button>
                       );
                     })}
                   </div>
+
+                  {mask.mode === 'polygon' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 3 }}>
+                        {PEN_PRESETS.map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            className="anim-preset-chip"
+                            style={{ justifyContent: 'center', padding: '3px 2px', fontSize: 10 }}
+                            onClick={() => patchMask({ mode: 'polygon', points: preset.points })}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                        {(mask.points?.length ?? 0)} vertices — Click preview to add point, drag handles to reshape, double-click vertex to remove.
+                      </div>
+                    </div>
+                  )}
 
                   {mask.mode !== 'none' && (
                     <>
@@ -1384,7 +1696,7 @@ export function InspectorPanel({
                         </div>
                       </div>
 
-                      {mask.mode !== 'linear' && (
+                      {mask.mode !== 'linear' && mask.mode !== 'polygon' && (
                         <>
                           <div className="prop-row">
                             <span className="prop-label">Width</span>
@@ -1419,47 +1731,51 @@ export function InspectorPanel({
                         </>
                       )}
 
-                      <div className="prop-row">
-                        <span className="prop-label">Rotation</span>
-                        <div className="prop-control">
-                          <input
-                            type="range"
-                            className="studio-range"
-                            min={-180}
-                            max={180}
-                            value={Math.round(mask.rotation)}
-                            onDoubleClick={() => patchMask({ rotation: 0 })}
-                            onChange={(e) => patchMask({ rotation: Number(e.target.value) }, false)}
-                          />
-                          <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>{Math.round(mask.rotation)}°</span>
-                        </div>
-                      </div>
+                      {mask.mode !== 'polygon' && (
+                        <>
+                          <div className="prop-row">
+                            <span className="prop-label">Rotation</span>
+                            <div className="prop-control">
+                              <input
+                                type="range"
+                                className="studio-range"
+                                min={-180}
+                                max={180}
+                                value={Math.round(mask.rotation)}
+                                onDoubleClick={() => patchMask({ rotation: 0 })}
+                                onChange={(e) => patchMask({ rotation: Number(e.target.value) }, false)}
+                              />
+                              <span className="unit-suffix" style={{ minWidth: 34, textAlign: 'right' }}>{Math.round(mask.rotation)}°</span>
+                            </div>
+                          </div>
 
-                      <div className="prop-row">
-                        <span className="prop-label">Center X / Y</span>
-                        <div style={{ display: 'flex', gap: 6, flex: 1, alignItems: 'center' }}>
-                          <input
-                            type="range"
-                            className="studio-range"
-                            min={5}
-                            max={95}
-                            value={Math.round(mask.cx * 100)}
-                            title="Mask Center X"
-                            onDoubleClick={() => patchMask({ cx: 0.5 })}
-                            onChange={(e) => patchMask({ cx: Number(e.target.value) / 100 }, false)}
-                          />
-                          <input
-                            type="range"
-                            className="studio-range"
-                            min={5}
-                            max={95}
-                            value={Math.round(mask.cy * 100)}
-                            title="Mask Center Y"
-                            onDoubleClick={() => patchMask({ cy: 0.5 })}
-                            onChange={(e) => patchMask({ cy: Number(e.target.value) / 100 }, false)}
-                          />
-                        </div>
-                      </div>
+                          <div className="prop-row">
+                            <span className="prop-label">Center X / Y</span>
+                            <div style={{ display: 'flex', gap: 6, flex: 1, alignItems: 'center' }}>
+                              <input
+                                type="range"
+                                className="studio-range"
+                                min={5}
+                                max={95}
+                                value={Math.round(mask.cx * 100)}
+                                title="Mask Center X"
+                                onDoubleClick={() => patchMask({ cx: 0.5 })}
+                                onChange={(e) => patchMask({ cx: Number(e.target.value) / 100 }, false)}
+                              />
+                              <input
+                                type="range"
+                                className="studio-range"
+                                min={5}
+                                max={95}
+                                value={Math.round(mask.cy * 100)}
+                                title="Mask Center Y"
+                                onDoubleClick={() => patchMask({ cy: 0.5 })}
+                                onChange={(e) => patchMask({ cy: Number(e.target.value) / 100 }, false)}
+                              />
+                            </div>
+                          </div>
+                        </>
+                      )}
 
                       <div className="prop-row">
                         <span className="prop-label">Invert Mask</span>
@@ -1470,7 +1786,18 @@ export function InspectorPanel({
                             className="icon-btn"
                             style={{ width: 20, height: 20 }}
                             title="Reset mask shape"
-                            onClick={() => patchMask({ cx: 0.5, cy: 0.5, rx: 0.34, ry: 0.36, rotation: 0, feather: 14, invert: false })}
+                            onClick={() =>
+                              patchMask({
+                                cx: 0.5,
+                                cy: 0.5,
+                                rx: 0.34,
+                                ry: 0.36,
+                                rotation: 0,
+                                feather: 14,
+                                invert: false,
+                                ...(mask.mode === 'polygon' ? { points: PEN_PRESETS[0].points } : {}),
+                              })
+                            }
                           >
                             <RotateCcw size={10.5} />
                           </button>
