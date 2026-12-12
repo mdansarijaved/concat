@@ -646,11 +646,11 @@ export function LeftLibraryPanel({
         <div className="library-browser-wrap">
           <div style={{ padding: '8px 9px 4px' }}>
             <button className="studio-action-row" onClick={onAutoCaptions}>
-              <Subtitles size={14} color="#a0a0a0" />
+              <Subtitles size={14} color="#f26353" />
               <div style={{ textAlign: 'left', flex: 1 }}>
-                <div style={{ fontSize: 11.5, fontWeight: 500 }}>Auto Captions</div>
+                <div style={{ fontSize: 11.5, fontWeight: 500 }}>AI Transcribe &amp; Auto Captions</div>
                 <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
-                  Generate timed captions from audio tracks
+                  On-device Whisper speech-to-text · .SRT / .VTT
                 </div>
               </div>
               <Plus size={13} color="var(--text-muted)" />

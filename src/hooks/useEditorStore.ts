@@ -570,6 +570,136 @@ export function useEditorStore() {
     });
   }, [commit]);
 
+  const applyTranscriptCaptions = useCallback(
+    (
+      segments: { startTime: number; endTime: number; text: string }[],
+      stylePreset: 'pill' | 'viral' | 'cinema' = 'pill',
+      replaceExisting = true
+    ) => {
+      if (segments.length === 0) return;
+      commit(
+        (prev) => {
+          const seq = prev.sequences.find((s) => s.id === prev.activeSequenceId);
+          if (!seq) return prev;
+          const found = findOrCreateTrack(seq, 'text');
+
+          const styleCfg =
+            stylePreset === 'viral'
+              ? {
+                  textStyle: {
+                    ...DEFAULT_TEXT_STYLE,
+                    fontFamily: 'Space Grotesk',
+                    fontWeight: 800,
+                    fontSize: 5.4,
+                    color: '#fde047',
+                    background: false,
+                    dropShadow: true,
+                    letterSpacing: 0.4,
+                  },
+                  transform: { x: 0, y: 0.3, scale: 86, rotation: 0, opacity: 100 },
+                  uppercase: true,
+                  wrapLimit: 22,
+                }
+              : stylePreset === 'cinema'
+              ? {
+                  textStyle: {
+                    ...DEFAULT_TEXT_STYLE,
+                    fontFamily: 'Inter',
+                    fontWeight: 500,
+                    fontSize: 4.8,
+                    color: '#f5f5f5',
+                    background: false,
+                    dropShadow: true,
+                    letterSpacing: 0.2,
+                  },
+                  transform: { x: 0, y: 0.4, scale: 84, rotation: 0, opacity: 100 },
+                  uppercase: false,
+                  wrapLimit: 36,
+                }
+              : {
+                  textStyle: {
+                    ...DEFAULT_TEXT_STYLE,
+                    fontFamily: 'Hanken Grotesk',
+                    fontWeight: 600,
+                    fontSize: 5.6,
+                    color: '#ffffff',
+                    background: true,
+                    backgroundColor: '#000000',
+                    backgroundOpacity: 84,
+                    dropShadow: true,
+                  },
+                  transform: { x: 0, y: 0.37, scale: 76, rotation: 0, opacity: 100 },
+                  uppercase: false,
+                  wrapLimit: 30,
+                };
+
+          const wrapBalanced = (text: string, maxChars: number): string => {
+            if (text.length <= maxChars || text.includes('\n')) return text;
+            const words = text.split(' ').filter(Boolean);
+            if (words.length < 2) return text;
+            const target = Math.ceil(text.length / 2);
+            let bestIdx = 1;
+            let bestDiff = Infinity;
+            let len = words[0].length;
+            for (let i = 1; i < words.length; i++) {
+              const diff = Math.abs(len - target);
+              if (diff < bestDiff) {
+                bestDiff = diff;
+                bestIdx = i;
+              }
+              len += 1 + words[i].length;
+            }
+            return `${words.slice(0, bestIdx).join(' ')}\n${words.slice(bestIdx).join(' ')}`;
+          };
+
+          const minStart = Math.min(...segments.map((s) => s.startTime));
+          const maxEnd = Math.max(...segments.map((s) => s.endTime));
+
+          const generated: TimelineClip[] = segments
+            .filter((s) => s.text.trim().length > 0)
+            .map((seg) => {
+              const rawText = styleCfg.uppercase ? seg.text.trim().toUpperCase() : seg.text.trim();
+              const display = wrapBalanced(rawText, styleCfg.wrapLimit);
+              const start = Number(Math.max(0, seg.startTime).toFixed(2));
+              const dur = Number(Math.max(0.25, seg.endTime - seg.startTime).toFixed(2));
+              return {
+                id: uid('cap'),
+                trackId: found.trackId,
+                type: 'text',
+                name: rawText.slice(0, 40),
+                startTime: start,
+                duration: dur,
+                trimStart: 0,
+                sourceDuration: Math.max(10, dur),
+                text: display,
+                textStyle: { ...styleCfg.textStyle },
+                transform: { ...styleCfg.transform },
+              };
+            });
+
+          const kept = replaceExisting
+            ? found.seq.clips.filter((c) => {
+                if (c.trackId !== found.trackId) return true;
+                const cEnd = c.startTime + c.duration;
+                return cEnd <= minStart || c.startTime >= maxEnd;
+              })
+            : found.seq.clips;
+
+          return {
+            ...prev,
+            selectedClipIds: generated[0] ? [generated[0].id] : prev.selectedClipIds,
+            sequences: prev.sequences.map((s) =>
+              s.id === seq.id ? { ...found.seq, clips: [...kept, ...generated] } : s
+            ),
+          };
+        },
+        true,
+        `AI Captions (${segments.length})`
+      );
+    },
+    [commit]
+  );
+
   const addEffectPresetToTimeline = useCallback(
     (presetId: EffectPresetId, startTime: number, targetTrackId?: string) => {
       const def = EFFECT_PRESETS[presetId] || EFFECT_PRESETS.vivid;
@@ -1366,6 +1496,7 @@ export function useEditorStore() {
     addMediaToTimeline,
     addTextPresetToTimeline,
     generateAutoCaptions,
+    applyTranscriptCaptions,
     addEffectPresetToTimeline,
     applyTransitionToClip,
     updateClip,

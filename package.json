@@ -9,6 +9,7 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "@mediapipe/tasks-vision": "^1.4.0",
     "lucide-react": "^0.475.0",
     "mp4-muxer": "^5.2.2",

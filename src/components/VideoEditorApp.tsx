@@ -24,6 +24,7 @@ import { PreviewPanel } from './PreviewPanel';
 import { InspectorPanel } from './InspectorPanel';
 import { TimelinePanel } from './TimelinePanel';
 import { ExportModal } from './ExportModal';
+import { AiTranscribeModal } from './AiTranscribeModal';
 import { ProjectsModal } from './ProjectsModal';
 import { CommandPalette, PaletteAction } from './CommandPalette';
 import { ShortcutsModal } from './ShortcutsModal';
@@ -59,6 +60,7 @@ export function VideoEditorApp() {
   const [draggingSplit, setDraggingSplit] = useState<'h' | 'left' | 'right' | null>(null);
 
   const [exportOpen, setExportOpen] = useState(false);
+  const [transcribeOpen, setTranscribeOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string>('proj-primary');
   const [projectCount, setProjectCount] = useState<number>(1);
@@ -777,10 +779,10 @@ export function VideoEditorApp() {
       {
         id: 'autocap',
         category: 'Captions',
-        label: 'Auto-Generate Timed Captions',
+        label: 'AI Transcribe Audio → Timed Captions (Whisper)',
         run: () => {
-          store.generateAutoCaptions();
-          showToast('Generated synced captions');
+          playbackClock.pause();
+          setTranscribeOpen(true);
         },
       },
       {
@@ -1426,8 +1428,8 @@ export function VideoEditorApp() {
             showToast('Added caption clip');
           }}
           onAutoCaptions={() => {
-            store.generateAutoCaptions();
-            showToast('Auto-generated timed captions');
+            playbackClock.pause();
+            setTranscribeOpen(true);
           }}
           onAddEffectPreset={(presetId) => {
             store.addEffectPresetToTimeline(presetId, playbackClock.time);
@@ -1595,8 +1597,8 @@ export function VideoEditorApp() {
           showToast('Added caption at playhead');
         }}
         onAutoCaptions={() => {
-          store.generateAutoCaptions();
-          showToast('Auto-generated timed captions');
+          playbackClock.pause();
+          setTranscribeOpen(true);
         }}
         onToggleVoiceRecord={handleToggleVoiceRecord}
         onAddMarker={(t) => {
@@ -1609,6 +1611,23 @@ export function VideoEditorApp() {
         onFitTimeline={handleFitTimeline}
         onDropLibraryItem={handleDropLibraryItem}
       />
+
+      {transcribeOpen && (
+        <AiTranscribeModal
+          projectName={state.projectName}
+          sequence={activeSequence}
+          selectedClip={selectedClip}
+          mediaMap={mediaMap}
+          totalDuration={totalDuration}
+          onClose={() => setTranscribeOpen(false)}
+          onSeek={handleSeek}
+          onTriggerImportMedia={() => fileInputRef.current?.click()}
+          onApplyCaptions={(segs, stylePreset, replaceExisting) => {
+            store.applyTranscriptCaptions(segs, stylePreset, replaceExisting);
+            showToast(`Applied ${segs.length} AI captions to timeline`);
+          }}
+        />
+      )}
 
       {projectsOpen && (
         <ProjectsModal
