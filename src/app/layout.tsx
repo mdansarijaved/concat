@@ -2,8 +2,17 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'ProjectOne — Concat Web Studio',
-  description: 'Professional browser-based multi-track video editor built with Next.js and TypeScript.',
+  title: 'Concat — 4K 60fps WebGPU Video Studio',
+  description:
+    'Professional browser-based 4K 60fps WebGPU video editor with on-device AI background removal, Whisper transcription, and direct-to-disk MP4 export.',
+  icons: {
+    icon: [
+      { url: '/logo.svg', type: 'image/svg+xml' },
+      { url: '/favicon.ico', sizes: 'any' },
+    ],
+    shortcut: '/favicon.ico',
+    apple: '/apple-icon.png',
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

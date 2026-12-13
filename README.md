@@ -1,41 +1,53 @@
-# Concat Web Studio — 4K 60fps WebGPU Video Editor
+<p align="center">
+  <img src="public/concat-logo.svg" alt="Concat — 4K 60fps WebGPU Video Studio" width="460" />
+</p>
 
-A browser-based non-linear video editor (NLE) built with **Next.js (App Router)** and **TypeScript**, powered by a 3-tier hardware-accelerated rendering pipeline (**WebGPU WGSL → WebGL2 GLSL 300 es → Canvas 2D**).
+<h1 align="center">Concat</h1>
+
+<p align="center">
+  A professional 4K 60fps browser-based non-linear video editor (NLE) built with <strong>Next.js (App Router)</strong>, <strong>TypeScript</strong>, and <strong>WebGPU WGSL</strong> — featuring on-device AI background removal, local Whisper speech transcription, direct-to-disk 1-hour+ MP4 streaming export, and an IndexedDB + OPFS project vault.
+</p>
+
+---
 
 ## Architecture & Highlights
 
 ### 4K 60fps Hardware Compositing Engine
 - **3-Tier GPU Pipeline** (`src/engine/webgpuCompositor.ts`, `src/engine/webgl2Compositor.ts`, `src/utils/compositor.ts`)
-  - **WebGPU WGSL** primary backend with zero-copy `GPUExternalTexture` decoding for hardware-accelerated 4K video playback, GPU-cached high-DPI text textures, and multi-pass compositing.
-  - **WebGL2 GLSL 300 es** automatic fallback with 1:1 shader parity for browsers without WebGPU.
-  - **Canvas 2D** universal fallback.
+  - **WebGPU WGSL** primary backend with zero-copy `GPUExternalTexture` video decoding, GPU-cached high-DPI text textures, multi-pass grading, and automatic `device.lost` recovery.
+  - **WebGL2 GLSL 300 es** automatic fallback with shader parity, plus **Canvas 2D** universal fallback.
 - **Zero-Re-Render 60fps Playback Clock** (`src/engine/playbackClock.ts`)
-  - Decouples `requestAnimationFrame` GPU rendering, GPU-composited playhead transform (`translate3d`), timecode readout, and Stereo VU metering from React reconciliation.
-  - Live telemetry popover (`WebGPU` / `WebGL2 GPU` / `Canvas2D`, adapter name, surface resolution up to `3840 × 2160`, rolling FPS, frame budget ms, dropped frames).
+  - Decouples `requestAnimationFrame` GPU rendering, GPU-composited playhead transforms, timecode readout, and stereo broadcast VU metering from React reconciliation.
+- **Virtualized 1-Hour+ Multi-Track Timeline** (`src/components/TimelinePanel.tsx`)
+  - Horizontal viewport culling (`0.18..160 px/s` zoom, adaptive `1s → 10m` ruler, compact clip LOD) supporting 45–60+ minute 4K 60fps multi-track edits smoothly, including a built-in **45-minute 4K60 Feature Documentary** template.
 
-### Pro Color Grading & Live Video Scopes
-- **3-Mode Real-Time Video Scopes** (`src/components/ColorScopePanel.tsx`): `Histogram` (RGB + Luma 0–100 IRE), `RGB Parade` (spatial 3-channel waveform), and `Vectorscope` (BT.709 with skin-tone I-line).
-- **256-Entry GPU 1D RGB Tone Curves** (`src/engine/toneCurve.ts`): Monotone Fritsch-Carlson cubic Hermite spline editor across `Master (Y)`, `Red`, `Green`, and `Blue`, uploaded as a `256×1 RGBA8` LUT texture to the fragment shader.
-- **3-Way Color Wheels**: Interactive `Lift`, `Gamma`, and `Gain` wheels.
-- **100 Built-in WebGPU Effects & 35mm Cinema LUTs (50 Effects + 50 Filters)**:
-  - **50 Optical & Stylized Effects** across 6 categories (`Optical & Lens`, `Retro & VHS`, `Glitch & Sci-Fi`, `Glow & Dream`, `Stylized & Art`, `Cinema Matte`): `Vivid`, `Cinematic`, `Tilt-Shift Mini`, `Fisheye Action`, `Anamorphic Flare`, `Radial Zoom Blur`, `VHS Retro`, `Hi8 Camcorder 98`, `Super 8mm Reel`, `CRT Television`, `CCTV Security`, `Cyber Glitch`, `Night Vision NVG`, `FLIR Thermal`, `Infrared Aero`, `X-Ray Negative`, `Solarize Acid`, `Pro-Mist 1/4`, `35mm Halation`, `Comic Halftone`, `Pop Art Poster`, `8-Bit Mosaic`, `Neon Edge Outline`, `Mirror Split`, `Kaleidoscope 4x`, `Scope 2.39:1`, and more.
-  - **50 Film Stocks & Color LUTs** across 6 categories (`35mm Film`, `Cinema LUTs`, `Portrait`, `Nature`, `B&W & Moody`, `Neon & Creative`): `Kodak 2383`, `Portra 400/800`, `Gold 200`, `Ektar 100`, `Vision3 500T`, `Fuji Eterna`, `Velvia 50`, `Pro 400H`, `Superia 400`, `CineStill 800T`, `Agfa Vista 200`, `Teal & Orange`, `Bleach Bypass`, `Dune Desert Gold`, `Blade 2049 Amber`, `Euphoria Night`, `Ilford HP5`, `Kodak Tri-X 400`, `Leica Monochrom`, `Cyberpunk Neon`, `Vaporwave 84`, `Tokyo Night`, and more.
-- **Draggable A|B Split-Screen Compare**: Interactive `ORIGINAL | GRADED` wipe handle directly on the Preview monitor.
-- **GPU Crop, Corner Radius & Chroma Key**: Real-time YCbCr green/blue screen keying with similarity, smoothness, and spill suppression in the layer shader.
+### On-Device AI Tools (100% Local in Browser, Zero Cloud Cost)
+- **AI Auto Cutout (Background Removal / Magic Mask)** (`src/engine/aiSegmentation.ts`):
+  - Self-hosted MediaPipe Vision (`public/ai/mediapipe/selfie_segmenter_landscape.tflite`) running on-device GPU/WASM with **Transparent Cutout**, **12-tap WebGPU Portrait Bokeh Blur**, **Solid Color Backdrop**, **Edge Choke**, **Edge Feather**, **Invert Matte**, and frame-accurate 4K60 MP4 export.
+- **AI Transcription & Auto Captions (OpenAI Whisper)** (`src/workers/whisperWorker.ts`, `src/utils/aiTranscription.ts`, `src/components/AiTranscribeModal.tsx`):
+  - Off-main-thread Web Worker powered by `@huggingface/transformers` with pre-bundled offline `Whisper Tiny (English)` plus optional 99-language multilingual & `Whisper Base` models, inline editable timestamped transcript, `.SRT` / `.VTT` export, and 1-click timeline caption syncing (**Studio Pill**, **Viral Pop**, **Cinema**).
 
-- **Neutral Pro Studio Design System** (`src/app/globals.css`, `src/components/TopBar.tsx`, `src/components/LookPreviewThumb.tsx`): True neutral obsidian/graphite surfaces (`#0a0a0a` / `#141414` / `#1e1e1e`), bespoke `Concat` web brand mark, high-contrast white Export CTA, live-graded photorealistic video frame thumbnails for all 17 Effects & 35mm Film LUTs, real-time 4K hover LUT preview on canvas, and animated split-frame A→B transition previews.
-- **Final Cut-Style Media Pool & Direct Canvas Manipulation** (`src/components/LeftLibraryPanel.tsx`, `src/components/PreviewPanel.tsx`): Horizontal hover filmstrip skimming with live video scrub preview, `4K`/`HD` badges, instant bin search, and direct on-canvas video transform handles (pan, corner scale, rotation, magnetic center snap guides, double-click reset).
+### Pro Color Grading, Masking & Live Scopes
+- **3-Mode Real-Time Video Scopes** (`src/components/ColorScopePanel.tsx`): `Histogram` (RGB + Luma), `RGB Parade`, and `Vectorscope` (BT.709 with skin-tone I-line).
+- **256-Entry GPU 1D RGB Tone Curves**, **3-Way Lift/Gamma/Gain Color Wheels**, **8-Band HSL Secondary Qualifier**, and **3D `.cube` LUT Trilinear Sampler**.
+- **100 Built-in WebGPU Effects & 35mm Film LUTs** (50 Optical/Stylized Effects + 50 Film Stocks & Cinema Looks) with live hover canvas preview.
+- **GPU Shape & Freehand Pen Mask + Chroma Key**: Ellipse, Rectangle, Linear Gradient, interactive on-canvas **Freehand Pen / Polygon Mask** with draggable vertices, and real-time YCbCr Green/Blue Screen keying with despill.
+- **Draggable A|B Split-Screen Compare** and **Gallery Reference Still Wipe**.
 
-### Multi-Track Timeline, Keyframes & Audio
-- **Multi-Track Editing** (`src/components/TimelinePanel.tsx`): Switchable sequences (`Core`, `Timeline 3`, `+`), resizable panels, marquee multi-selection, magnetic snapping, Final Cut-style ruler hover skimmer hairline + timecode badge, interactive DaVinci-style on-clip fade handles with live SVG envelopes, hardware-decoded **Freeze Frame (`⇧F`)** capture (saved to `Processed` bin), live drag/trim timecode HUD, Blade split (`⌘B`), Ripple Delete (`⇧⌫`), Work Area In/Out (`I`/`O`), markers (`M`), and 80-step Undo/Redo.
-- **Keyframe Animation Engine** (`src/engine/keyframes.ts`): Cubic ease-in/out, linear, and damped spring interpolation for Scale, Rotation, Opacity, Effect Intensity, and Volume, plus 1-click motion presets (`Ken Burns In`, `Zoom Out`, `Fade In/Out`, `Spring Pop`) and double-click-to-reset on every inspector slider.
-- **Web Audio Mixing & 3-Band Parametric EQ** (`src/utils/audioEngine.ts`, `src/components/StereoBroadcastMeter.tsx`): Embedded video AAC audio decoding + waveform strip, **Detach Audio to Track**, dual-channel stereo broadcast VU peak meter with PPM ballistics and quick mute, real-time 3-band EQ (`180 Hz`, `1.2 kHz`, `6 kHz`), broadcast Dynamics Compressor, Microphone Voiceover recording, and Auto-Captions.
-- **4K 60fps Master Export** (`src/components/ExportModal.tsx`): Renders composed WebGPU frames + mixed Web Audio stream to MP4 (`avc3`/`avc1`) or WebM (`VP9`) up to `3840 × 2160 · 60 fps · 35 Mbps`.
-- **Persistence & Productivity**: Automatic localStorage save, `.concat.json` project file import/export, Command Palette (`⌘K`), and Keyboard Shortcuts cheat sheet (`?`).
+### Long-Form 4K 60fps MP4 Export & Local Browser Vault
+- **WebCodecs + `mp4-muxer` Master Export** (`src/utils/mp4Exporter.ts`, `src/components/ExportModal.tsx`):
+  - 25 studio resolution presets (`720p` through `8K UHD`, DCI, vertical, anamorphic, and custom `128..8192`) and 7 frame rates (`24..120 fps`).
+  - **Direct-to-Disk Streaming** via File System Access API (`16 MiB` chunks, constant `~32–48 MB` RAM for 10–16 GB 45–60 min 4K60 files), paged chunked-memory fallback, **30-second interleaved chunked offline audio**, and a sliding-window LRU hardware video decoder pool.
+- **IndexedDB + OPFS Browser Project Vault** (`src/utils/projectVault.ts`, `src/components/ProjectsModal.tsx`):
+  - Multi-project **Projects Hub (`⌘O`)**, immediate `⌘S` save with exit flushing, persistent OPFS local media storage across tab closes and reloads, automatic orphan storage cleanup, `.concat.json` import/export, and **Media Offline** 1-click relinking.
+
+---
 
 ## Getting Started
 
 ```bash
+git clone https://github.com/mdansarijaved/concat.git
+cd concat
 npm install
 npm run dev
 ```

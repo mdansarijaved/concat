@@ -127,13 +127,15 @@ export function TopBar({
       {/* Left: Real Web Brand Mark (NO fake macOS traffic lights!) & File / Edit / View */}
       <div className="top-bar-left">
         <div className="brand-mark" aria-label="Concat Studio">
-          <span className="brand-icon-box" aria-hidden="true">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-              <rect x="2" y="3" width="5" height="10" rx="1.2" fill="currentColor" />
-              <rect x="9" y="3" width="5" height="6" rx="1.2" fill="currentColor" opacity="0.55" />
-              <rect x="9" y="10.5" width="5" height="2.5" rx="0.8" fill="#e64b3c" />
-            </svg>
-          </span>
+          <img
+            src="/logo.svg"
+            alt=""
+            width={22}
+            height={22}
+            aria-hidden="true"
+            draggable={false}
+            style={{ display: 'block', borderRadius: 5, flexShrink: 0 }}
+          />
           <span>Concat</span>
         </div>
 
