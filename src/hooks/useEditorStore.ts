@@ -45,6 +45,7 @@ interface HistorySnapshot {
 function inferHistoryLabel(prev: EditorState, next: EditorState): string {
   if (prev.projectName !== next.projectName) return `Rename "${next.projectName}"`;
   if (next.mediaLibrary.length > prev.mediaLibrary.length) return 'Import Media';
+  if (next.mediaLibrary.length < prev.mediaLibrary.length) return 'Remove Media';
   if (next.sequences.length > prev.sequences.length) return 'New Sequence';
 
   const prevSeq = prev.sequences.find((s) => s.id === prev.activeSequenceId);
@@ -310,21 +311,33 @@ export function useEditorStore() {
     });
   }, [commit]);
 
+  const nextTrackName = (tracks: Track[], type: TrackType): string => {
+    const prefix =
+      type === 'text'
+        ? 'Text'
+        : type === 'effect'
+        ? 'Effects'
+        : type === 'video'
+        ? 'Video'
+        : 'Audio';
+    const existing = tracks.filter((t) => t.type === type);
+    let maxNum = existing.length;
+    for (const t of existing) {
+      const m = t.name.match(/(\d+)\s*$/);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+    return `${prefix} ${maxNum + 1}`;
+  };
+
   const addTrack = useCallback(
     (type: TrackType) => {
       updateActiveSequence((seq) => {
-        const count = seq.tracks.filter((t) => t.type === type).length + 1;
-        const label =
-          type === 'text'
-            ? `Text ${count}`
-            : type === 'effect'
-            ? `Effects ${count}`
-            : type === 'video'
-            ? `Video ${count}`
-            : `Audio ${count}`;
         const newTrack: Track = {
           id: uid('track'),
-          name: label,
+          name: nextTrackName(seq.tracks, type),
           type,
           locked: false,
           hidden: false,
@@ -343,6 +356,72 @@ export function useEditorStore() {
       });
     },
     [updateActiveSequence]
+  );
+
+  const moveClipToNewTrack = useCallback(
+    (
+      clipId: string,
+      startTime: number,
+      position: 'above' | 'below',
+      recordHistory = false
+    ) => {
+      const apply = (prev: EditorState): EditorState => ({
+        ...prev,
+        sequences: prev.sequences.map((seq) => {
+          if (seq.id !== prev.activeSequenceId) return seq;
+          const clip = seq.clips.find((c) => c.id === clipId);
+          if (!clip) return seq;
+          const type: TrackType = clip.type;
+          const newTrack: Track = {
+            id: uid('track'),
+            name: nextTrackName(seq.tracks, type),
+            type,
+            locked: false,
+            hidden: false,
+            muted: false,
+          };
+          const tracks = [...seq.tracks];
+          const firstIdx = tracks.findIndex((t) => t.type === type);
+          let lastIdx = -1;
+          for (let i = tracks.length - 1; i >= 0; i--) {
+            if (tracks[i].type === type) {
+              lastIdx = i;
+              break;
+            }
+          }
+          if (firstIdx >= 0) {
+            if (position === 'above') {
+              tracks.splice(firstIdx, 0, newTrack);
+            } else {
+              tracks.splice(lastIdx + 1, 0, newTrack);
+            }
+          } else if (type === 'audio') {
+            tracks.push(newTrack);
+          } else {
+            tracks.unshift(newTrack);
+          }
+          return {
+            ...seq,
+            tracks,
+            clips: seq.clips.map((c) =>
+              c.id === clipId
+                ? {
+                    ...c,
+                    startTime: Number(Math.max(0, startTime).toFixed(3)),
+                    trackId: newTrack.id,
+                  }
+                : c
+            ),
+          };
+        }),
+      });
+      if (recordHistory) {
+        commit(apply, true, 'Move Clip to New Track');
+      } else {
+        mutateLive(apply);
+      }
+    },
+    [commit, mutateLive]
   );
 
   const toggleTrackProp = useCallback(
@@ -422,6 +501,35 @@ export function useEditorStore() {
         }),
         true,
         'Relink Media'
+      );
+    },
+    [commit]
+  );
+
+  const removeMediaItem = useCallback(
+    (mediaId: string) => {
+      commit(
+        (prev) => {
+          const removedClipIds = new Set<string>();
+          const nextSequences = prev.sequences.map((seq) => {
+            const remaining = seq.clips.filter((c) => {
+              if (c.mediaId === mediaId) {
+                removedClipIds.add(c.id);
+                return false;
+              }
+              return true;
+            });
+            return remaining.length === seq.clips.length ? seq : { ...seq, clips: remaining };
+          });
+          return {
+            ...prev,
+            mediaLibrary: prev.mediaLibrary.filter((m) => m.id !== mediaId),
+            sequences: nextSequences,
+            selectedClipIds: prev.selectedClipIds.filter((id) => !removedClipIds.has(id)),
+          };
+        },
+        true,
+        'Remove Media'
       );
     },
     [commit]
@@ -1230,11 +1338,11 @@ export function useEditorStore() {
           }
 
           nextMarkers = [
-            { id: 'f45-m-0', time: 0, label: 'Act I · Opening', color: '#e64b3c' },
-            { id: 'f45-m-1', time: 675, label: 'Act II · Golden Hour', color: '#f59e0b' },
-            { id: 'f45-m-2', time: 1350, label: 'Act III · Vivid', color: '#38bdf8' },
-            { id: 'f45-m-3', time: 2025, label: 'Act IV · Kodak 2383', color: '#a855f7' },
-            { id: 'f45-m-4', time: 2685, label: 'Finale Cue (44:45)', color: '#22c55e' },
+            { id: 'f45-m-0', time: 0, label: 'Act I · Opening', color: '#0a84ff' },
+            { id: 'f45-m-1', time: 675, label: 'Act II · Golden Hour', color: '#30d158' },
+            { id: 'f45-m-2', time: 1350, label: 'Act III · Vivid', color: '#f5c518' },
+            { id: 'f45-m-3', time: 2025, label: 'Act IV · Kodak 2383', color: '#ff9f0a' },
+            { id: 'f45-m-4', time: 2685, label: 'Finale Cue (44:45)', color: '#bf5af2' },
           ];
         } else if (templateId === 'montage') {
           clips = [
@@ -1486,6 +1594,7 @@ export function useEditorStore() {
     setActiveSequenceId,
     addSequence,
     addTrack,
+    moveClipToNewTrack,
     toggleTrackProp,
     updateTrack,
     setWorkArea,
@@ -1493,6 +1602,7 @@ export function useEditorStore() {
     clearMarkers,
     addMediaItems,
     updateMediaItem,
+    removeMediaItem,
     addMediaToTimeline,
     addTextPresetToTimeline,
     generateAutoCaptions,
