@@ -21,6 +21,7 @@ export interface ExportProgressInfo {
   elapsedSec: number;
   etaSec: number | null;
   bytesWritten: number;
+  codecLabel?: string;
 }
 
 export type ExportStorageMode = 'disk-stream' | 'chunked-memory' | 'faststart-memory' | 'webm-fallback';
@@ -58,6 +59,7 @@ interface SelectedVideoEncoderConfig {
   config: VideoEncoderConfig;
   muxerCodec: 'avc' | 'hevc';
   label: string;
+  isHardware: boolean;
 }
 
 interface SelectedAudioEncoderConfig {
@@ -129,83 +131,103 @@ class ChunkedBlobWriter {
   }
 }
 
-async function selectVideoEncoderConfig(
+async function selectVideoEncoderCandidates(
   rawWidth: number,
   rawHeight: number,
   fps: number,
   bitrate: number
-): Promise<SelectedVideoEncoderConfig | null> {
-  if (typeof VideoEncoder === 'undefined') return null;
+): Promise<SelectedVideoEncoderConfig[]> {
+  if (typeof VideoEncoder === 'undefined') return [];
 
   const width = clampEvenDimension(rawWidth);
   const height = clampEvenDimension(rawHeight);
   const pixels = width * height;
+  const isAbove4K = pixels > 4096 * 2304;
 
   // Ordered H.264 AVC Level candidates so encoders and QuickTime Player accept every resolution cleanly
-  const avcCodecs =
-    pixels > 4096 * 2304
-      ? ['avc1.64003E', 'avc1.64003C', 'avc1.4D003E', 'avc1.640034']
-      : pixels > 1920 * 1080
-      ? ['avc1.640034', 'avc1.640033', 'avc1.4D0034', 'avc1.4D0033', 'avc1.64002A']
-      : ['avc1.64002A', 'avc1.640028', 'avc1.4D002A', 'avc1.42E028', 'avc1.64001F'];
+  const avcCodecs = isAbove4K
+    ? ['avc1.64003E', 'avc1.64003C', 'avc1.4D003E', 'avc1.640034']
+    : pixels > 1920 * 1080
+    ? ['avc1.640034', 'avc1.640033', 'avc1.4D0034', 'avc1.4D0033', 'avc1.64002A']
+    : ['avc1.64002A', 'avc1.640028', 'avc1.4D002A', 'avc1.42E028', 'avc1.64001F'];
+
+  // QuickTime, Windows & VLC natively play hvc1 HEVC — essential for 6K/8K hardware encoding
+  // where H.264 hardware encoders cap at 4K and would otherwise fall back to ultra-slow CPU OpenH264!
+  const hevcCodecs = ['hvc1.1.6.L153.B0', 'hvc1.1.6.L150.B0', 'hvc1.1.6.L180.B0'];
 
   const accelModes: HardwareAcceleration[] = ['prefer-hardware', 'no-preference', 'prefer-software'];
+  const codecGroups: Array<{ kind: 'avc' | 'hevc'; list: string[] }> = isAbove4K
+    ? [
+        { kind: 'hevc', list: hevcCodecs },
+        { kind: 'avc', list: avcCodecs },
+      ]
+    : [
+        { kind: 'avc', list: avcCodecs },
+        { kind: 'hevc', list: hevcCodecs },
+      ];
 
+  const results: SelectedVideoEncoderConfig[] = [];
+  const seenKeys = new Set<string>();
+
+  // Always try hardware across BOTH AVC & HEVC before falling back to no-preference or software CPU!
   for (const hardwareAcceleration of accelModes) {
-    for (const codec of avcCodecs) {
-      const cfg: VideoEncoderConfig = {
-        codec,
-        width,
-        height,
-        bitrate,
-        framerate: fps,
-        latencyMode: 'quality',
-        hardwareAcceleration,
-        avc: { format: 'avc' },
-      };
-      try {
-        const support = await VideoEncoder.isConfigSupported(cfg);
-        if (support.supported) {
-          return {
-            config: support.config || cfg,
-            muxerCodec: 'avc',
-            label: `H.264 (${codec})`,
-          };
+    const accelTag =
+      hardwareAcceleration === 'prefer-hardware'
+        ? 'HW'
+        : hardwareAcceleration === 'prefer-software'
+        ? 'CPU'
+        : 'Auto';
+
+    for (const group of codecGroups) {
+      for (const codec of group.list) {
+        // Use latencyMode: 'realtime' to prevent B-frame lookahead deadlocks (queue stalls)
+        // on Windows MediaFoundation, Intel QuickSync, NVENC, OpenH264 & macOS VideoToolbox.
+        const cfg: VideoEncoderConfig =
+          group.kind === 'avc'
+            ? {
+                codec,
+                width,
+                height,
+                bitrate,
+                framerate: fps,
+                latencyMode: 'realtime',
+                hardwareAcceleration,
+                avc: { format: 'avc' },
+              }
+            : {
+                codec,
+                width,
+                height,
+                bitrate,
+                framerate: fps,
+                latencyMode: 'realtime',
+                hardwareAcceleration,
+              };
+        try {
+          const support = await VideoEncoder.isConfigSupported(cfg);
+          if (support.supported) {
+            const finalCfg = support.config || cfg;
+            const key = `${group.kind}|${finalCfg.codec}|${finalCfg.hardwareAcceleration || hardwareAcceleration}`;
+            if (!seenKeys.has(key)) {
+              seenKeys.add(key);
+              results.push({
+                config: finalCfg,
+                muxerCodec: group.kind,
+                label: `${group.kind === 'avc' ? 'H.264' : 'HEVC'} ${accelTag}`,
+                isHardware: hardwareAcceleration === 'prefer-hardware',
+              });
+              // One working codec per (accelMode, codecGroup) is enough as a fallback tier
+              break;
+            }
+          }
+        } catch {
+          // try next
         }
-      } catch {
-        // try next
       }
     }
   }
 
-  // Fallback for 6K/8K on GPUs whose H.264 hardware caps at 4K: QuickTime & VLC natively play hvc1 HEVC!
-  const hevcCodecs = ['hvc1.1.6.L153.B0', 'hvc1.1.6.L150.B0', 'hvc1.1.6.L180.B0'];
-  for (const hardwareAcceleration of accelModes) {
-    for (const codec of hevcCodecs) {
-      const cfg: VideoEncoderConfig = {
-        codec,
-        width,
-        height,
-        bitrate,
-        framerate: fps,
-        hardwareAcceleration,
-      };
-      try {
-        const support = await VideoEncoder.isConfigSupported(cfg);
-        if (support.supported) {
-          return {
-            config: support.config || cfg,
-            muxerCodec: 'hevc',
-            label: `HEVC (${codec})`,
-          };
-        }
-      } catch {
-        // try next
-      }
-    }
-  }
-
-  return null;
+  return results;
 }
 
 async function selectAudioEncoderConfig(): Promise<SelectedAudioEncoderConfig | null> {
@@ -231,10 +253,10 @@ async function selectAudioEncoderConfig(): Promise<SelectedAudioEncoderConfig | 
 
 function getSafeVideoTarget(video: HTMLVideoElement, desiredTime: number): number {
   const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 60;
-  return Math.min(Math.max(0, desiredTime), Math.max(0.01, dur - 0.03));
+  return Math.min(Math.max(0, desiredTime), Math.max(0.01, dur - 0.04));
 }
 
-function waitVideoReadyState(video: HTMLVideoElement, timeoutMs = 4000): Promise<void> {
+function waitVideoReadyState(video: HTMLVideoElement, timeoutMs = 3000): Promise<void> {
   if (video.readyState >= 2) return Promise.resolve();
   return new Promise<void>((resolve) => {
     let timer = 0;
@@ -252,33 +274,48 @@ function waitVideoReadyState(video: HTMLVideoElement, timeoutMs = 4000): Promise
   });
 }
 
-function waitVideoSeeked(video: HTMLVideoElement, timeoutMs = 4000): Promise<void> {
-  if (!video.seeking && video.readyState >= 2) return Promise.resolve();
-  return new Promise<void>((resolve) => {
+function waitVideoSeeked(video: HTMLVideoElement, timeoutMs = 1200): Promise<boolean> {
+  if (!video.seeking && video.readyState >= 2) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
     let timer = 0;
+    let graceTimer = 0;
+    let settled = false;
     const cleanup = () => {
       window.clearTimeout(timer);
-      video.removeEventListener('seeked', check);
-      video.removeEventListener('canplay', check);
+      window.clearTimeout(graceTimer);
+      video.removeEventListener('seeked', onSeeked);
+      video.removeEventListener('canplay', checkReady);
+      video.removeEventListener('loadeddata', checkReady);
       video.removeEventListener('error', onErr);
     };
-    const check = () => {
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(ok);
+    };
+    const checkReady = () => {
       if (!video.seeking && video.readyState >= 2) {
-        cleanup();
-        resolve();
+        done(true);
       }
     };
-    const onErr = () => {
-      cleanup();
-      resolve();
+    const onSeeked = () => {
+      if (!video.seeking) {
+        if (video.readyState >= 2) {
+          done(true);
+        } else if (!graceTimer) {
+          // On some Windows/macOS builds seeked fires while readyState briefly drops to 1;
+          // wait briefly for frame decode instead of stalling for the full timeout.
+          graceTimer = window.setTimeout(() => done(true), 140);
+        }
+      }
     };
-    video.addEventListener('seeked', check);
-    video.addEventListener('canplay', check);
+    const onErr = () => done(false);
+    video.addEventListener('seeked', onSeeked);
+    video.addEventListener('canplay', checkReady);
+    video.addEventListener('loadeddata', checkReady);
     video.addEventListener('error', onErr, { once: true });
-    timer = window.setTimeout(() => {
-      cleanup();
-      resolve();
-    }, timeoutMs);
+    timer = window.setTimeout(() => done(false), timeoutMs);
   });
 }
 
@@ -311,7 +348,7 @@ class SlidingExportVideoPool {
   private readonly loadingPromises = new Map<string, Promise<HTMLVideoElement | null>>();
   private readonly lastUsedAt = new Map<string, number>();
   private readonly activeClipByMedia = new Map<string, string>();
-  private readonly lastWokenAt = new Map<string, number>();
+  private readonly seekTimeoutCount = new Map<string, number>();
   private host: HTMLDivElement | null = null;
   private clipCursor = 0;
   private disposed = false;
@@ -406,13 +443,15 @@ class SlidingExportVideoPool {
       this.lastUsedAt.set(media.id, performance.now());
       mediaCache.setExportVideoOverrides(this.videos);
 
-      await waitVideoReadyState(v, 8000);
+      await waitVideoReadyState(v, 5000);
       if (this.disposed) return null;
-      await primeVideoDecoderSink(v);
+      if (v.played.length === 0) {
+        await primeVideoDecoderSink(v);
+      }
       if (this.disposed) return null;
 
       const safeTarget = getSafeVideoTarget(v, initialTargetSec);
-      if (Math.abs(v.currentTime - safeTarget) > 0.004 || v.seeking) {
+      if (Math.abs(v.currentTime - safeTarget) > 0.006 || v.seeking) {
         if (!v.seeking) {
           try {
             v.currentTime = safeTarget;
@@ -420,9 +459,8 @@ class SlidingExportVideoPool {
             // ignore
           }
         }
-        await waitVideoSeeked(v, 4000);
+        await waitVideoSeeked(v, 1500);
       }
-      this.lastWokenAt.set(media.id, performance.now());
       return v;
     })().finally(() => {
       this.loadingPromises.delete(media.id);
@@ -457,7 +495,7 @@ class SlidingExportVideoPool {
       this.videos.delete(evictId);
       this.lastUsedAt.delete(evictId);
       this.activeClipByMedia.delete(evictId);
-      this.lastWokenAt.delete(evictId);
+      this.seekTimeoutCount.delete(evictId);
       changed = true;
     }
 
@@ -525,34 +563,35 @@ class SlidingExportVideoPool {
       if (!v || this.disposed) return;
 
       if (v.readyState < 2) {
-        await waitVideoReadyState(v, 5000);
+        await waitVideoReadyState(v, 2500);
       }
 
-      // Re-wake hardware VideoToolbox decoder cleanly on clip entry or after >12s idle
-      const prevClipId = this.activeClipByMedia.get(media.id);
       const now = performance.now();
-      const lastWoke = this.lastWokenAt.get(media.id) ?? 0;
-      if (prevClipId !== clip.id || now - lastWoke > 12_000) {
-        this.activeClipByMedia.set(media.id, clip.id);
-        await primeVideoDecoderSink(v);
-      }
-      this.lastWokenAt.set(media.id, now);
+      this.activeClipByMedia.set(media.id, clip.id);
       this.lastUsedAt.set(media.id, now);
 
       if (!v.paused) v.pause();
 
+      const priorTimeouts = this.seekTimeoutCount.get(media.id) ?? 0;
+      const seekBudgetMs = priorTimeouts >= 2 ? 450 : 1200;
+
       const safeTarget = getSafeVideoTarget(v, sourceTime);
       if (v.seeking) {
-        await waitVideoSeeked(v, 4000);
+        await waitVideoSeeked(v, seekBudgetMs);
       }
 
-      if (Math.abs(v.currentTime - safeTarget) > 0.004) {
+      if (Math.abs(v.currentTime - safeTarget) > 0.006) {
         try {
           v.currentTime = safeTarget;
         } catch {
           return;
         }
-        await waitVideoSeeked(v, 4000);
+        const ok = await waitVideoSeeked(v, seekBudgetMs);
+        if (ok) {
+          this.seekTimeoutCount.set(media.id, 0);
+        } else {
+          this.seekTimeoutCount.set(media.id, priorTimeouts + 1);
+        }
       }
     });
 
@@ -580,7 +619,7 @@ class SlidingExportVideoPool {
     this.loadingPromises.clear();
     this.lastUsedAt.clear();
     this.activeClipByMedia.clear();
-    this.lastWokenAt.clear();
+    this.seekTimeoutCount.clear();
     if (this.host && this.host.parentNode) {
       this.host.parentNode.removeChild(this.host);
       this.host = null;
@@ -628,6 +667,8 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
   let bytesWritten = 0;
   let encodedBytes = 0;
 
+  let activeCodecLabel: string | undefined;
+
   const emitProgress = (frame: number, phase: string, force = false) => {
     const now = performance.now();
     if (!force && now - lastProgressEmit < 90) return;
@@ -643,12 +684,15 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
       elapsedSec,
       etaSec,
       bytesWritten: Math.max(bytesWritten, encodedBytes),
+      codecLabel: activeCodecLabel,
     });
   };
 
-  const videoChoice = await selectVideoEncoderConfig(w, h, fps, bitrate);
+  const encoderCandidates = await selectVideoEncoderCandidates(w, h, fps, bitrate);
 
-  if (videoChoice && typeof VideoFrame !== 'undefined') {
+  if (encoderCandidates.length > 0 && typeof VideoFrame !== 'undefined') {
+    let videoChoice = encoderCandidates[0];
+    activeCodecLabel = videoChoice.label;
     mediaCache.pauseAllVideos();
 
     emitProgress(0, 'Preparing Video Decoders', true);
@@ -734,38 +778,71 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
         })
       : arrayTarget!;
 
-    const muxer = new Muxer<ArrayBufferTarget | StreamTarget>({
-      target: muxerTarget,
-      video: {
-        codec: videoChoice.muxerCodec,
-        width: w,
-        height: h,
-        frameRate: fps,
-      },
-      audio:
-        useAudio && audioSelection
-          ? {
-              codec: 'aac',
-              numberOfChannels: 2,
-              sampleRate: audioSelection.sampleRate,
-            }
-          : undefined,
-      fastStart: storageMode === 'faststart-memory' ? 'in-memory' : false,
-      firstTimestampBehavior: 'offset',
-    });
-
     let fatalError: Error | null = null;
+    let lastEncodedChunkAt = performance.now();
+    let encodedVideoChunks = 0;
 
-    const videoEncoder = new VideoEncoder({
-      output: (chunk, meta) => {
-        encodedBytes += chunk.byteLength;
-        muxer.addVideoChunk(chunk, meta);
-      },
-      error: (err) => {
-        fatalError = err instanceof Error ? err : new Error(String(err));
-      },
-    });
-    videoEncoder.configure(videoChoice.config);
+    // Try configuring candidates in priority order (some Windows/macOS drivers report
+    // isConfigSupported=true yet throw synchronously on configure()).
+    let videoEncoder: VideoEncoder | null = null;
+    let muxer: Muxer<ArrayBufferTarget | StreamTarget> | null = null;
+
+    for (const candidate of encoderCandidates) {
+      const candidateMuxer = new Muxer<ArrayBufferTarget | StreamTarget>({
+        target: muxerTarget,
+        video: {
+          codec: candidate.muxerCodec,
+          width: w,
+          height: h,
+          frameRate: fps,
+        },
+        audio:
+          useAudio && audioSelection
+            ? {
+                codec: 'aac',
+                numberOfChannels: 2,
+                sampleRate: audioSelection.sampleRate,
+              }
+            : undefined,
+        fastStart: storageMode === 'faststart-memory' ? 'in-memory' : false,
+        firstTimestampBehavior: 'offset',
+      });
+
+      const candidateEncoder = new VideoEncoder({
+        output: (chunk, meta) => {
+          lastEncodedChunkAt = performance.now();
+          encodedVideoChunks += 1;
+          encodedBytes += chunk.byteLength;
+          candidateMuxer.addVideoChunk(chunk, meta);
+        },
+        error: (err) => {
+          fatalError = err instanceof Error ? err : new Error(String(err));
+        },
+      });
+
+      try {
+        candidateEncoder.configure(candidate.config);
+        videoChoice = candidate;
+        activeCodecLabel = candidate.label;
+        videoEncoder = candidateEncoder;
+        muxer = candidateMuxer;
+        break;
+      } catch {
+        try {
+          candidateEncoder.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (!videoEncoder || !muxer) {
+      videoPool.dispose();
+      throw new Error(
+        `Could not initialize a video encoder at ${w}×${h}. Try exporting at 4K (3840×2160) or 1080p.`
+      );
+    }
+    emitProgress(0, useDiskStream ? 'Streaming MP4 to Disk' : 'Encoding MP4', true);
 
     let audioEncoder: AudioEncoder | null = null;
     if (useAudio && audioSelection) {
@@ -891,9 +968,33 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
 
         emitProgress(i + 1, encodePhaseLabel);
 
-        // Apply backpressure on hardware video encoder and disk stream writer so RAM never spikes
-        while (videoEncoder.encodeQueueSize > 6 && !shouldAbort() && !fatalError && !diskWriteError) {
-          await new Promise<void>((r) => window.setTimeout(r, 4));
+        // Apply backpressure on hardware video encoder and disk stream writer so RAM never spikes,
+        // with a stall watchdog so broken Windows/macOS drivers never hang indefinitely!
+        if (videoEncoder.encodeQueueSize > 12) {
+          const waitStart = performance.now();
+          let flushedForStall = false;
+          while (videoEncoder.encodeQueueSize > 12 && !shouldAbort() && !fatalError && !diskWriteError) {
+            const elapsedWait = performance.now() - waitStart;
+            const sinceLastChunk = performance.now() - lastEncodedChunkAt;
+            if (!flushedForStall && elapsedWait > 5000 && sinceLastChunk > 5000) {
+              flushedForStall = true;
+              try {
+                await Promise.race([
+                  videoEncoder.flush(),
+                  new Promise<void>((r) => window.setTimeout(r, 8000)),
+                ]);
+              } catch {
+                // fatalError handler captures encoder failure
+              }
+              break;
+            }
+            if (elapsedWait > 18_000 && sinceLastChunk > 18_000) {
+              throw new Error(
+                `Video encoder (${videoChoice.label}) stalled at ${w}×${h} after ${encodedVideoChunks} chunks. Try exporting at 4K or 1080p.`
+              );
+            }
+            await new Promise<void>((r) => window.setTimeout(r, 8));
+          }
         }
         if (pendingDiskWrites > 2) {
           await writeChain;
@@ -921,8 +1022,26 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
           useDiskStream ? 'Flushing Stream to Disk' : 'Finalizing MP4',
           true
         );
-        await videoEncoder.flush();
-        if (audioEncoder) await audioEncoder.flush();
+        await Promise.race([
+          videoEncoder.flush(),
+          new Promise<never>((_, reject) =>
+            window.setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `Video encoder (${videoChoice.label}) timed out while finalizing at ${w}×${h}. Try exporting at 4K or 1080p.`
+                  )
+                ),
+              25_000
+            )
+          ),
+        ]);
+        if (audioEncoder) {
+          await Promise.race([
+            audioEncoder.flush(),
+            new Promise<void>((r) => window.setTimeout(r, 12_000)),
+          ]);
+        }
         if (fatalError) throw fatalError;
 
         muxer.finalize();

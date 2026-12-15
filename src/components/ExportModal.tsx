@@ -19,6 +19,7 @@ import {
   ExportWritableFileStream,
   exportTimelineToVideo,
 } from '../utils/mp4Exporter';
+import { mediaCache } from '../utils/mediaLoader';
 import { playbackClock } from '../engine/playbackClock';
 
 interface ExportModalProps {
@@ -247,7 +248,25 @@ export function ExportModal({
       }
 
       compositor = new HybridCompositor(canvas);
-      const { backend } = await compositor.init(true);
+      let { backend } = await compositor.init(true);
+      // If requested resolution exceeds this GPU's max texture size (e.g. 8K on a 4096-max laptop GPU),
+      // recreate the export canvas cleanly on Canvas 2D so we never trigger GPU device loss.
+      if (w > compositor.getMaxTextureDimension() || h > compositor.getMaxTextureDimension()) {
+        compositor.dispose();
+        const fallbackCanvas = document.createElement('canvas');
+        fallbackCanvas.width = w;
+        fallbackCanvas.height = h;
+        fallbackCanvas.style.width = '100%';
+        fallbackCanvas.style.height = '100%';
+        fallbackCanvas.style.objectFit = 'contain';
+        if (previewHostRef.current) {
+          previewHostRef.current.innerHTML = '';
+          previewHostRef.current.appendChild(fallbackCanvas);
+        }
+        compositor = new HybridCompositor(fallbackCanvas);
+        ({ backend } = await compositor.init(false));
+      }
+      const activeExportCanvas = previewHostRef.current?.querySelector('canvas') || canvas;
       const backendLabel =
         backend === 'webgpu'
           ? 'WebGPU WGSL'
@@ -285,7 +304,7 @@ export function ExportModal({
         startTime: exportStart,
         endTime: renderEnd,
         includeAudio,
-        canvas,
+        canvas: activeExportCanvas,
         writableStream,
         shouldAbort: () => abortRef.current,
         onProgress: (info) => {
@@ -295,6 +314,7 @@ export function ExportModal({
             frame: info.frame,
             totalFrames: info.totalFrames,
             phase: info.phase,
+            codecLabel: info.codecLabel || m.codecLabel,
             fps: info.fps,
             elapsedSec: info.elapsedSec,
             etaSec: info.etaSec,
@@ -303,10 +323,11 @@ export function ExportModal({
         },
       });
 
-      // Render crisp midpoint preview thumbnail before closing compositor
-      compositor.render(w, h, sequence, exportStart + durationToRender * 0.45, mediaMap, { isPlaying: false });
       compositor.dispose();
       compositor = null;
+      // Restore main editor preview decoders & repaint timeline playhead cleanly without touching media state
+      mediaCache.rehydrateVideosAfterExport();
+      playbackClock.seek(playbackClock.time, false);
 
       if (abortRef.current) {
         setStatus('idle');
@@ -338,6 +359,8 @@ export function ExportModal({
       setStatus('done');
     } catch (err) {
       compositor?.dispose();
+      mediaCache.rehydrateVideosAfterExport();
+      playbackClock.seek(playbackClock.time, false);
       if (abortRef.current) {
         setStatus('idle');
         return;
@@ -349,6 +372,8 @@ export function ExportModal({
 
   const handleClose = () => {
     abortRef.current = true;
+    mediaCache.rehydrateVideosAfterExport();
+    playbackClock.seek(playbackClock.time, false);
     onClose();
   };
 
@@ -356,6 +381,8 @@ export function ExportModal({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         abortRef.current = true;
+        mediaCache.rehydrateVideosAfterExport();
+        playbackClock.seek(playbackClock.time, false);
         onClose();
       }
     };
@@ -641,6 +668,22 @@ export function ExportModal({
             </div>
           </div>
 
+          {dims.w * dims.h > 3840 * 2160 && (
+            <div
+              style={{
+                padding: '8px 10px',
+                background: 'rgba(255, 159, 10, 0.1)',
+                border: '1px solid rgba(255, 159, 10, 0.35)',
+                borderRadius: 6,
+                color: 'var(--ink-primary)',
+                fontSize: 11,
+                lineHeight: 1.45,
+              }}
+            >
+              Above-4K ({dims.w} × {dims.h}) uses hardware HEVC when available; laptops without 8K hardware encoders export significantly faster at 4K UHD or 1080p.
+            </div>
+          )}
+
           {isLongForm && !streamToDisk && (
             <div
               style={{
@@ -664,7 +707,7 @@ export function ExportModal({
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--ink-primary)' }}>
                   <Loader2 size={12.5} className="animate-spin" color="var(--fcp-blue-bright)" />
-                  {renderMeta.backend} · {renderMeta.phase} · {renderMeta.frame.toLocaleString()}/
+                  {renderMeta.backend} · {renderMeta.codecLabel} · {renderMeta.phase} · {renderMeta.frame.toLocaleString()}/
                   {renderMeta.totalFrames.toLocaleString()}
                 </span>
                 <span style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: 'var(--fcp-blue-bright)', fontWeight: 600 }}>{progress}%</span>

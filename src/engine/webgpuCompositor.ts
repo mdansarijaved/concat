@@ -894,6 +894,7 @@ export class HybridCompositor {
 
   // Tier 3: Canvas 2D
   private ctx2d: CanvasRenderingContext2D | null = null;
+  private maxTextureDim = 4096;
   private initialized = false;
   private disposed = false;
 
@@ -909,12 +910,17 @@ export class HybridCompositor {
     return this.adapterName;
   }
 
+  getMaxTextureDimension(): number {
+    return this.maxTextureDim;
+  }
+
   async init(
     preferGPU = true,
-    onDeviceLost?: () => void
+    onDeviceLost?: () => void,
+    allowWebGPU = true
   ): Promise<{ backend: RenderBackend; adapterName: string }> {
     this.onDeviceLostCb = onDeviceLost ?? null;
-    if (preferGPU && typeof navigator !== 'undefined' && navigator.gpu) {
+    if (preferGPU && allowWebGPU && typeof navigator !== 'undefined' && navigator.gpu) {
       try {
         const adapter = await navigator.gpu.requestAdapter({
           powerPreference: 'high-performance',
@@ -934,6 +940,8 @@ export class HybridCompositor {
             this.device = device;
             this.gpuCtx = gpuCtx;
             this.backend = 'webgpu';
+            const devLimits = (device as unknown as { limits?: { maxTextureDimension2D?: number } }).limits;
+            this.maxTextureDim = Math.min(8192, Math.max(2048, Number(devLimits?.maxTextureDimension2D || 4096)));
 
             const info = adapter.info;
             this.adapterName =
@@ -978,6 +986,7 @@ export class HybridCompositor {
           this.webgl2 = new WebGL2Compositor(gl);
           this.backend = 'webgl2';
           this.adapterName = this.webgl2.rendererName;
+          this.maxTextureDim = Math.min(8192, Math.max(2048, Number(gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096)));
           this.initialized = true;
           return { backend: this.backend, adapterName: this.adapterName };
         }
@@ -988,6 +997,7 @@ export class HybridCompositor {
 
     this.backend = 'canvas2d';
     this.adapterName = 'Canvas 2D Compositor';
+    this.maxTextureDim = 8192;
     this.ctx2d = this.canvas.getContext('2d', { alpha: false });
     this.initialized = true;
     return { backend: this.backend, adapterName: this.adapterName };
@@ -1186,11 +1196,22 @@ export class HybridCompositor {
     return this.uploadExternalSourceTexture(mediaId, img, w, h, `${img.src}_${w}x${h}`);
   }
 
-  private getOrUploadVideoFrameTexture(mediaId: string, video: HTMLVideoElement): CachedGpuTexture | null {
+  private getOrUploadVideoFrameTexture(
+    mediaId: string,
+    video: HTMLVideoElement,
+    isExport = false
+  ): CachedGpuTexture | null {
     if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return null;
-    const w = video.videoWidth;
-    const h = video.videoHeight;
-    const hash = `vid_${w}x${h}_${video.currentTime.toFixed(4)}`;
+    let w = video.videoWidth;
+    let h = video.videoHeight;
+    // Cap CPU->GPU fallback video upload dimension during live preview so 4K/8K clips stay responsive on all GPUs
+    const maxDim = isExport ? this.maxTextureDim : Math.min(this.maxTextureDim, 1920);
+    if (w > maxDim || h > maxDim) {
+      const k = maxDim / Math.max(w, h);
+      w = Math.max(2, Math.round(w * k));
+      h = Math.max(2, Math.round(h * k));
+    }
+    const hash = `vid_${w}x${h}_${video.currentTime.toFixed(4)}_${video.readyState}`;
     const existing = this.imageTexCache.get(`${mediaId}_vframe`);
     if (existing && existing.hash === hash) return existing;
 
@@ -1326,8 +1347,13 @@ export class HybridCompositor {
   ): number {
     if (!this.initialized || this.disposed) return 0;
     const t0 = performance.now();
-    const safeW = Math.max(2, Math.round(width));
-    const safeH = Math.max(2, Math.round(height));
+    let safeW = Math.max(2, Math.round(width));
+    let safeH = Math.max(2, Math.round(height));
+    if (safeW > this.maxTextureDim || safeH > this.maxTextureDim) {
+      const scale = this.maxTextureDim / Math.max(safeW, safeH);
+      safeW = Math.max(2, Math.floor((safeW * scale) / 2) * 2);
+      safeH = Math.max(2, Math.floor((safeH * scale) / 2) * 2);
+    }
 
     if (this.canvas.width !== safeW || this.canvas.height !== safeH) {
       this.canvas.width = safeW;
@@ -1507,7 +1533,7 @@ export class HybridCompositor {
             srcH = loaded.videoEl.videoHeight || 1080;
           } catch {
             // If WebGPU external video sink isn't active yet on paused/offscreen video, copy decoded frame directly
-            cachedImg = this.getOrUploadVideoFrameTexture(media.id, loaded.videoEl);
+            cachedImg = this.getOrUploadVideoFrameTexture(media.id, loaded.videoEl, Boolean(options?.isExport));
             if (cachedImg) {
               srcW = cachedImg.width;
               srcH = cachedImg.height;

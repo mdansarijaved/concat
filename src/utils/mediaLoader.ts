@@ -20,6 +20,29 @@ class MediaCacheManager {
   private decodeCtx: AudioContext | null = null;
   private listeners = new Set<() => void>();
   private exportVideoOverrides: Map<string, LoadedMediaAsset> | null = null;
+  private videoHost: HTMLDivElement | null = null;
+  private playPending = new WeakSet<HTMLVideoElement>();
+  private lastSeekTarget = new WeakMap<HTMLVideoElement, number>();
+  private lastLiveResyncAt = new WeakMap<HTMLVideoElement, number>();
+  private playProgressWatch = new WeakMap<
+    HTMLVideoElement,
+    { lastVideoTime: number; lastWall: number; lastRecoverAt: number }
+  >();
+  private notifyRaf = 0;
+
+  private ensureVideoHost(): HTMLDivElement | null {
+    if (typeof document === 'undefined' || !document.body) return null;
+    if (!this.videoHost || !document.body.contains(this.videoHost)) {
+      const host = document.createElement('div');
+      host.setAttribute('aria-hidden', 'true');
+      host.setAttribute('data-media-video-host', 'true');
+      host.style.cssText =
+        'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;overflow:hidden;';
+      document.body.appendChild(host);
+      this.videoHost = host;
+    }
+    return this.videoHost;
+  }
 
   setExportVideoOverrides(overrides: Map<string, HTMLVideoElement> | null) {
     if (!overrides) {
@@ -57,7 +80,15 @@ class MediaCacheManager {
   }
 
   private notify() {
-    this.listeners.forEach((fn) => fn());
+    if (typeof window === 'undefined') {
+      this.listeners.forEach((fn) => fn());
+      return;
+    }
+    if (this.notifyRaf) return;
+    this.notifyRaf = window.requestAnimationFrame(() => {
+      this.notifyRaf = 0;
+      this.listeners.forEach((fn) => fn());
+    });
   }
 
   get(item: MediaItem, forExport = false): LoadedMediaAsset | undefined {
@@ -102,6 +133,11 @@ class MediaCacheManager {
       video.preload = 'auto';
       video.playsInline = true;
       video.muted = true;
+      video.style.cssText = 'width:2px;height:2px;display:block;';
+      const host = this.ensureVideoHost();
+      if (host) {
+        host.appendChild(video);
+      }
 
       let fallbackImg: HTMLImageElement | undefined;
       if (item.thumbnailUrl) {
@@ -136,7 +172,7 @@ class MediaCacheManager {
   }
 
   // Hardware-friendly video sync: lets hardware decoder play continuously when playing,
-  // and cleanly seeks without thrashing when scrubbing or paused (or exact 2ms seek during offline export)!
+  // avoids cancelling in-flight seeks on play start, and breaks VFR/24fps seek-notify loops!
   syncVideoElement(
     video: HTMLVideoElement,
     targetTime: number,
@@ -146,9 +182,12 @@ class MediaCacheManager {
   ) {
     if (video.readyState < 1) return;
     const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 60;
-    const safeTarget = Math.min(Math.max(0, targetTime), Math.max(0.01, dur - 0.03));
+    const safeTarget = Math.min(Math.max(0, targetTime), Math.max(0.01, dur - 0.04));
+    const now = performance.now();
 
     if (isPlaying && playbackRate > 0) {
+      this.lastSeekTarget.delete(video);
+
       if (Math.abs(video.playbackRate - playbackRate) > 0.05) {
         try {
           video.playbackRate = Math.min(4, Math.max(0.25, playbackRate));
@@ -156,28 +195,99 @@ class MediaCacheManager {
           // ignore
         }
       }
+
       if (video.paused) {
-        if (Math.abs(video.currentTime - safeTarget) > 0.08) {
+        // Never cancel an in-flight seek or spam overlapping play() calls at 60fps
+        if (!video.seeking && Math.abs(video.currentTime - safeTarget) > 0.08) {
           try {
             video.currentTime = safeTarget;
           } catch {
             // ignore
           }
         }
-        video.play().catch(() => {});
-      } else if (Math.abs(video.currentTime - safeTarget) > 0.32 && !video.seeking) {
-        try {
-          video.currentTime = safeTarget;
-        } catch {
-          // ignore
+        if (!this.playPending.has(video)) {
+          this.playPending.add(video);
+          this.playProgressWatch.set(video, {
+            lastVideoTime: video.currentTime,
+            lastWall: now,
+            lastRecoverAt: now,
+          });
+          video
+            .play()
+            .catch(() => {})
+            .finally(() => {
+              this.playPending.delete(video);
+            });
+        }
+      } else {
+        // Actively playing: allow generous drift tolerance & cooldown so slower GPUs/CPUs don't seek-thrash
+        const lastResync = this.lastLiveResyncAt.get(video) ?? 0;
+        if (!video.seeking && Math.abs(video.currentTime - safeTarget) > 0.55 && now - lastResync > 1200) {
+          this.lastLiveResyncAt.set(video, now);
+          try {
+            video.currentTime = safeTarget;
+          } catch {
+            // ignore
+          }
+          return;
+        }
+
+        // Self-heal if Chromium reports playing but the hardware decoder froze after export or tab sleep
+        if (!video.seeking && !video.ended && video.readyState >= 2) {
+          const watch = this.playProgressWatch.get(video);
+          if (!watch) {
+            this.playProgressWatch.set(video, {
+              lastVideoTime: video.currentTime,
+              lastWall: now,
+              lastRecoverAt: now,
+            });
+          } else if (Math.abs(video.currentTime - watch.lastVideoTime) > 0.012) {
+            watch.lastVideoTime = video.currentTime;
+            watch.lastWall = now;
+          } else if (
+            now - watch.lastWall > 750 &&
+            now - watch.lastRecoverAt > 2000 &&
+            safeTarget < dur - 0.12 &&
+            !this.playPending.has(video)
+          ) {
+            watch.lastRecoverAt = now;
+            watch.lastWall = now;
+            this.playPending.add(video);
+            try {
+              video.pause();
+              video.currentTime = safeTarget;
+            } catch {
+              // ignore
+            }
+            video
+              .play()
+              .catch(() => {})
+              .finally(() => {
+                this.playPending.delete(video);
+              });
+          }
         }
       }
     } else {
+      this.playProgressWatch.delete(video);
       if (!video.paused) {
         video.pause();
       }
       const threshold = exactSeek ? 0.002 : 0.035;
+      if (!exactSeek) {
+        // Prevent infinite seeked -> notify -> render -> seek loop on 24fps/VFR/Windows decoders
+        // where the decoded frame timestamp snaps slightly further than 35ms from target.
+        const prevTarget = this.lastSeekTarget.get(video);
+        if (
+          prevTarget !== undefined &&
+          Math.abs(prevTarget - safeTarget) < 0.015 &&
+          Math.abs(video.currentTime - safeTarget) < 0.25
+        ) {
+          return;
+        }
+      }
       if (Math.abs(video.currentTime - safeTarget) > threshold && !video.seeking) {
+        this.lastSeekTarget.set(video, safeTarget);
         try {
           video.currentTime = safeTarget;
         } catch {
@@ -271,10 +381,43 @@ class MediaCacheManager {
 
   pauseAllVideos() {
     this.cache.forEach((entry) => {
-      if (entry.videoEl && !entry.videoEl.paused) {
-        entry.videoEl.pause();
+      if (entry.videoEl) {
+        this.playProgressWatch.delete(entry.videoEl);
+        if (!entry.videoEl.paused) {
+          entry.videoEl.pause();
+        }
       }
     });
+  }
+
+  /** Resets seek/play locks and wakes any preview decoders evicted during heavy export. */
+  rehydrateVideosAfterExport() {
+    this.exportVideoOverrides = null;
+    const host = this.ensureVideoHost();
+    this.cache.forEach((entry) => {
+      const v = entry.videoEl;
+      if (!v) return;
+      this.playPending.delete(v);
+      this.lastSeekTarget.delete(v);
+      this.lastLiveResyncAt.delete(v);
+      this.playProgressWatch.delete(v);
+      if (host && !host.contains(v)) {
+        host.appendChild(v);
+      }
+      try {
+        if (!v.paused) v.pause();
+        if (
+          v.error ||
+          v.networkState === HTMLMediaElement.NETWORK_NO_SOURCE ||
+          v.readyState === 0
+        ) {
+          v.load();
+        }
+      } catch {
+        // ignore
+      }
+    });
+    this.notify();
   }
 
   /** Releases cached video/image/audio resources for a media item (e.g. before relinking offline media). */
@@ -285,6 +428,7 @@ class MediaCacheManager {
         existing.videoEl.pause();
         existing.videoEl.removeAttribute('src');
         existing.videoEl.load();
+        existing.videoEl.remove();
       } catch {
         // ignore
       }
@@ -305,6 +449,7 @@ class MediaCacheManager {
             entry.videoEl.pause();
             entry.videoEl.removeAttribute('src');
             entry.videoEl.load();
+            entry.videoEl.remove();
           } catch {
             // ignore
           }
@@ -429,7 +574,7 @@ async function extractVideoMetaAndThumbnails(
       const ctx = canvas.getContext('2d');
 
       const frames: string[] = [];
-      const count = 10;
+      const count = 8;
 
       const captureAt = (t: number) =>
         new Promise<string>((res) => {
@@ -449,16 +594,23 @@ async function extractVideoMetaAndThumbnails(
               finish('');
             }
           };
-          const timer = window.setTimeout(() => finish(''), 1400);
+          const timer = window.setTimeout(() => finish(''), 800);
           video.addEventListener('seeked', onSeeked);
           video.currentTime = Math.min(Math.max(0.05, t), Math.max(0.05, duration - 0.1));
         });
 
       try {
+        let consecutiveTimeouts = 0;
         for (let i = 0; i < count; i++) {
           const t = (duration * (i + 0.5)) / count;
           const frame = await captureAt(t);
-          if (frame) frames.push(frame);
+          if (frame) {
+            frames.push(frame);
+            consecutiveTimeouts = 0;
+          } else {
+            consecutiveTimeouts++;
+            if (consecutiveTimeouts >= 2) break;
+          }
         }
       } catch {
         // fallback if seeking fails
@@ -491,7 +643,10 @@ async function decodeAudioBufferAndWaveform(
   try {
     const ctx = mediaCache.getDecodeAudioContext();
     if (!ctx) return null;
-    const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    const decodePromise = ctx.decodeAudioData(arrayBuffer).catch(() => null);
+    const timeoutPromise = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000));
+    const decoded = await Promise.race([decodePromise, timeoutPromise]);
+    if (!decoded) return null;
     mediaCache.setAudioBuffer(mediaId, decoded);
 
     const channel = decoded.getChannelData(0);
@@ -557,9 +712,16 @@ export async function importMediaFile(file: File, existingMediaId?: string): Pro
 
   if (mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'mkv'].includes(ext)) {
     try {
+      // Avoid loading multi-hundred-MB 4K/8K video files completely into JS RAM for eager audio decoding;
+      // audio still decodes on-demand when needed for playback/export.
+      const MAX_EAGER_AUDIO_BYTES = 120 * 1024 * 1024;
+      const audioDecodePromise =
+        file.size <= MAX_EAGER_AUDIO_BYTES
+          ? file.arrayBuffer().then((ab) => decodeAudioBufferAndWaveform(ab, id)).catch(() => null)
+          : Promise.resolve(null);
       const [meta, embeddedAudio, vaulted] = await Promise.all([
         extractVideoMetaAndThumbnails(url),
-        file.arrayBuffer().then((ab) => decodeAudioBufferAndWaveform(ab, id)).catch(() => null),
+        audioDecodePromise,
         vaultPromise,
       ]);
       const item: MediaItem = {

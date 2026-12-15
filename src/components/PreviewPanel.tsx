@@ -105,6 +105,7 @@ export function PreviewPanel({
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
   const [quality, setQuality] = useState<QualityMode>('Half');
   const [compositorEpoch, setCompositorEpoch] = useState(0);
+  const webgpuLostCountRef = useRef(0);
   const [splitCompare, setSplitCompare] = useState(false);
   const [splitPosition, setSplitPosition] = useState(0.5);
   const [stillGallery, setStillGallery] = useState<
@@ -118,7 +119,6 @@ export function PreviewPanel({
     null
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [mediaRevision, setMediaRevision] = useState(0);
   const [inlineEditingText, setInlineEditingText] = useState(false);
   const [snapGuide, setSnapGuide] = useState<{ v: boolean; h: boolean }>({ v: false, h: false });
 
@@ -184,12 +184,20 @@ export function PreviewPanel({
 
   const getRenderResolution = useCallback(
     (q: QualityMode, box: { width: number; height: number }, seq: Sequence) => {
+      const gpuMaxDim = compositorRef.current?.getMaxTextureDimension() ?? 4096;
       if (q === '4K Native') {
-        return { w: seq.width, h: seq.height };
+        let w = seq.width;
+        let h = seq.height;
+        if (w > gpuMaxDim || h > gpuMaxDim) {
+          const k = gpuMaxDim / Math.max(w, h);
+          w = Math.max(2, Math.floor((w * k) / 2) * 2);
+          h = Math.max(2, Math.floor((h * k) / 2) * 2);
+        }
+        return { w, h };
       }
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const scale = q === 'Full' ? 1.0 : q === 'Half' ? 0.72 : 0.42;
-      const maxDim = q === 'Full' ? 2560 : q === 'Half' ? 1600 : 854;
+      const maxDim = Math.min(gpuMaxDim, q === 'Full' ? 2560 : q === 'Half' ? 1600 : 854);
       let w = Math.max(320, Math.round(box.width * dpr * scale));
       let h = Math.max(180, Math.round(box.height * dpr * scale));
       if (w > maxDim || h > maxDim) {
@@ -301,13 +309,19 @@ export function PreviewPanel({
 
     const comp = new HybridCompositor(canvas);
     compositorRef.current = comp;
+    const allowWebGPU = webgpuLostCountRef.current < 2;
 
     comp
-      .init(true, () => {
-        if (!cancelled) {
-          setCompositorEpoch((e) => e + 1);
-        }
-      })
+      .init(
+        true,
+        () => {
+          if (!cancelled) {
+            webgpuLostCountRef.current += 1;
+            setCompositorEpoch((e) => e + 1);
+          }
+        },
+        allowWebGPU
+      )
       .then(() => {
         if (cancelled) {
           comp.dispose();
@@ -344,7 +358,6 @@ export function PreviewPanel({
     safeGuides,
     splitCompare,
     splitPosition,
-    mediaRevision,
     renderNow,
     getRenderResolution,
   ]);
@@ -354,14 +367,26 @@ export function PreviewPanel({
     syncOverlayDom(playbackClock.time);
   }, [selectedClip, showTransformGizmo, displayBox, syncOverlayDom]);
 
-  // Trigger re-render when media assets, AI cutout mattes, or web fonts finish loading
+  const renderNowRef = useRef(renderNow);
+  renderNowRef.current = renderNow;
+
+  // Trigger coalesced GPU repaint (zero React re-renders!) when media assets, AI cutout mattes, or web fonts finish loading
   useEffect(() => {
-    const unsubMedia = mediaCache.subscribe(() => setMediaRevision((r) => r + 1));
-    const unsubAi = aiSegmentationEngine.subscribe(() => setMediaRevision((r) => r + 1));
+    let rafId = 0;
+    const scheduleRepaint = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        renderNowRef.current(playbackClock.time, playbackClock.isPlaying);
+      });
+    };
+    const unsubMedia = mediaCache.subscribe(scheduleRepaint);
+    const unsubAi = aiSegmentationEngine.subscribe(scheduleRepaint);
     if (typeof document !== 'undefined' && document.fonts) {
-      document.fonts.ready.then(() => setMediaRevision((r) => r + 1));
+      document.fonts.ready.then(scheduleRepaint);
     }
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       unsubMedia();
       unsubAi();
     };
