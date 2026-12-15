@@ -7,6 +7,7 @@ import {
   TransformProps,
 } from '../types/editor';
 import { DEFAULT_TEXT_STYLE } from '../data/initialProject';
+import { computeClipFraming } from '../engine/clipFraming';
 import { mediaCache } from './mediaLoader';
 import { clamp } from './timecode';
 
@@ -382,13 +383,20 @@ export function renderCompositeFrame(
       }
     }
 
-    // Cover or Contain fit calculation
-    const fitScale =
-      transform.fitMode === 'contain'
-        ? Math.min(width / srcW, height / srcH)
-        : Math.max(width / srcW, height / srcH);
-    const drawW = srcW * fitScale;
-    const drawH = srcH * fitScale;
+    // Per-clip aspect ratio framing + Cover/Contain + manual GPU crop parity
+    const framing = computeClipFraming(srcW, srcH, width, height, transform);
+    const keepW = Math.max(0.01, 1 - framing.cropL - framing.cropR);
+    const keepH = Math.max(0.01, 1 - framing.cropT - framing.cropB);
+    const sx = srcW * framing.cropL;
+    const sy = srcH * framing.cropT;
+    const sw = srcW * keepW;
+    const sh = srcH * keepH;
+    const quadW = width * framing.fitScaleX;
+    const quadH = height * framing.fitScaleY;
+    const drawW = quadW * keepW;
+    const drawH = quadH * keepH;
+    const cropShiftX = quadW * ((framing.cropL - framing.cropR) / 2);
+    const cropShiftY = quadH * ((framing.cropT - framing.cropB) / 2);
 
     ctx.save();
     if (wipeFraction < 0.999) {
@@ -414,14 +422,27 @@ export function renderCompositeFrame(
       (transform.flipV ? -1 : 1) * totalScale
     );
 
-    ctx.drawImage(sourceEl, -drawW / 2, -drawH / 2, drawW, drawH);
+    const cornerPct = clamp((transform.crop?.radius ?? 0) / 100, 0, 0.5);
+    if (cornerPct > 0.002) {
+      drawRoundedRect(
+        ctx,
+        cropShiftX - drawW / 2,
+        cropShiftY - drawH / 2,
+        drawW,
+        drawH,
+        cornerPct * Math.min(drawW, drawH)
+      );
+      ctx.clip();
+    }
+
+    ctx.drawImage(sourceEl, sx, sy, sw, sh, cropShiftX - drawW / 2, cropShiftY - drawH / 2, drawW, drawH);
 
     // Optional glow soft-light pass
     if (fx.glow > 0.05) {
       ctx.globalCompositeOperation = 'screen';
       ctx.globalAlpha = 0.24 * fx.glow;
       ctx.filter = `blur(${(10 * (height / 720)).toFixed(1)}px) brightness(120%)`;
-      ctx.drawImage(sourceEl, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.drawImage(sourceEl, sx, sy, sw, sh, cropShiftX - drawW / 2, cropShiftY - drawH / 2, drawW, drawH);
     }
 
     ctx.restore();

@@ -32,6 +32,7 @@ import {
   AiCutoutProps,
   AnimatableProp,
   BlendMode,
+  ClipAspectRatio,
   EffectPresetId,
   MaskMode,
   MaskPoint,
@@ -42,6 +43,7 @@ import {
   TransitionType,
 } from '../types/editor';
 import { aiSegmentationEngine } from '../engine/aiSegmentation';
+import { CLIP_ASPECT_RATIO_OPTIONS } from '../engine/clipFraming';
 import {
   createEffectFromPreset,
   DEFAULT_TEXT_STYLE,
@@ -1401,6 +1403,44 @@ export function InspectorPanel({
                     ]}
                     onChange={(val) => patchTr({ blendMode: val as BlendMode })}
                   />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 2 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span className="prop-label" style={{ minWidth: 0 }}>Clip Aspect Ratio</span>
+                  <span style={{ fontSize: 9.5, color: 'var(--ink-muted)' }}>Selected clip only</span>
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(4, 1fr)',
+                    gap: 4,
+                  }}
+                >
+                  {CLIP_ASPECT_RATIO_OPTIONS.map((opt) => {
+                    const active = (evalTr.aspectRatio || 'original') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`anim-preset-chip ${active ? 'active' : ''}`}
+                        data-clip-aspect={opt.id}
+                        style={{
+                          justifyContent: 'center',
+                          padding: '4px 4px',
+                          background: active ? 'var(--fcp-blue)' : undefined,
+                          borderColor: active ? 'var(--fcp-blue)' : undefined,
+                          color: active ? '#ffffff' : undefined,
+                          fontWeight: active ? 600 : 500,
+                        }}
+                        title={`Frame only this clip as ${opt.label} without changing timeline canvas`}
+                        onClick={() => patchTr({ aspectRatio: opt.id as ClipAspectRatio })}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

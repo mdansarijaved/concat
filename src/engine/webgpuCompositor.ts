@@ -15,6 +15,7 @@ import {
   resolveCanvasFontFamily,
 } from '../utils/compositor';
 import { evaluateClipEffectIntensity, evaluateClipTransform } from './keyframes';
+import { computeClipFraming } from './clipFraming';
 import { aggregateEffectsAtTime, applyGradeToPixelBuffer } from './gradeUtils';
 import { aiSegmentationEngine } from './aiSegmentation';
 import { WebGL2Compositor } from './webgl2Compositor';
@@ -1593,14 +1594,7 @@ export class HybridCompositor {
         }
       }
 
-      const srcAspect = srcW / Math.max(1, srcH);
-      const isContain = tr.fitMode === 'contain';
-      const fitScaleX = isContain
-        ? srcAspect > canvasAspect ? 1 : srcAspect / canvasAspect
-        : srcAspect > canvasAspect ? srcAspect / canvasAspect : 1;
-      const fitScaleY = isContain
-        ? srcAspect > canvasAspect ? canvasAspect / srcAspect : 1
-        : srcAspect > canvasAspect ? 1 : canvasAspect / srcAspect;
+      const framing = computeClipFraming(srcW, srcH, width, height, tr);
       const userScale = (tr.scale / 100) * transScaleMul;
 
       const crop = tr.crop || { top: 0, right: 0, bottom: 0, left: 0, radius: 0 };
@@ -1682,10 +1676,10 @@ export class HybridCompositor {
 
       const uBuf = this.layerUniformPool[uniformCursor++];
       const ls = this.layerScratch;
-      ls[0] = tr.x * 2 + transOffsetX; ls[1] = -(tr.y * 2); ls[2] = fitScaleX * userScale; ls[3] = fitScaleY * userScale;
+      ls[0] = tr.x * 2 + transOffsetX; ls[1] = -(tr.y * 2); ls[2] = framing.fitScaleX * userScale; ls[3] = framing.fitScaleY * userScale;
       ls[4] = -(tr.rotation * Math.PI) / 180; ls[5] = clamp((tr.opacity ?? 100) / 100, 0, 1) * transAlpha; ls[6] = tr.flipH ? -1 : 1; ls[7] = tr.flipV ? -1 : 1;
       ls[8] = wipeFraction; ls[9] = dipDarkness; ls[10] = transBlur; ls[11] = canvasAspect;
-      ls[12] = clamp(crop.left / 100, 0, 0.45); ls[13] = clamp(crop.top / 100, 0, 0.45); ls[14] = clamp(crop.right / 100, 0, 0.45); ls[15] = clamp(crop.bottom / 100, 0, 0.45);
+      ls[12] = framing.cropL; ls[13] = framing.cropT; ls[14] = framing.cropR; ls[15] = framing.cropB;
       ls[16] = kr; ls[17] = kg; ls[18] = kb; ls[19] = ck?.enabled ? 1 : 0;
       ls[20] = clamp((ck?.similarity ?? 34) / 100, 0.02, 0.85); ls[21] = clamp((ck?.smoothness ?? 14) / 100, 0.01, 0.5); ls[22] = clamp((ck?.spill ?? 45) / 100, 0, 1); ls[23] = clamp(crop.radius / 100, 0, 0.5);
       ls[24] = mk?.cx ?? 0.5; ls[25] = mk?.cy ?? 0.5; ls[26] = clamp(mk?.rx ?? 0.35, 0.04, 0.98); ls[27] = clamp(mk?.ry ?? 0.35, 0.04, 0.98);
@@ -1889,7 +1883,7 @@ export function sampleGradedScopePixels(
   for (let i = 0; i < videoClips.length; i++) {
     const c = videoClips[i];
     if (currentTime >= c.startTime && currentTime <= c.startTime + c.duration) {
-      vKey += `|${c.id}:${c.trimStart}:${c.transform?.x ?? 0}:${c.transform?.y ?? 0}:${c.transform?.scale ?? 100}:${c.transform?.opacity ?? 100}`;
+      vKey += `|${c.id}:${c.trimStart}:${c.transform?.x ?? 0}:${c.transform?.y ?? 0}:${c.transform?.scale ?? 100}:${c.transform?.opacity ?? 100}:${c.transform?.aspectRatio ?? 'original'}:${c.transform?.fitMode ?? 'cover'}`;
     }
   }
 

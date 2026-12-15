@@ -12,6 +12,7 @@ import { mediaCache } from '../utils/mediaLoader';
 import { clamp } from '../utils/timecode';
 import { resolveCanvasFontFamily } from '../utils/compositor';
 import { evaluateClipTransform } from './keyframes';
+import { computeClipFraming } from './clipFraming';
 import { AggregatedGrade } from './gradeUtils';
 
 // ============================================================================
@@ -1044,22 +1045,7 @@ export class WebGL2Compositor {
         }
       }
 
-      const srcAspect = uploaded.width / Math.max(1, uploaded.height);
-      const isContain = tr.fitMode === 'contain';
-      const fitScaleX = isContain
-        ? srcAspect > canvasAspect
-          ? 1
-          : srcAspect / canvasAspect
-        : srcAspect > canvasAspect
-        ? srcAspect / canvasAspect
-        : 1;
-      const fitScaleY = isContain
-        ? srcAspect > canvasAspect
-          ? canvasAspect / srcAspect
-          : 1
-        : srcAspect > canvasAspect
-        ? 1
-        : canvasAspect / srcAspect;
+      const framing = computeClipFraming(uploaded.width, uploaded.height, width, height, tr);
       const userScale = (tr.scale / 100) * transScaleMul;
 
       const bm: BlendMode = tr.blendMode || 'normal';
@@ -1082,7 +1068,7 @@ export class WebGL2Compositor {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, uploaded.tex);
       gl.uniform1i(uTex, 0);
-      gl.uniform4f(uT0, tr.x * 2 + transOffsetX, -(tr.y * 2), fitScaleX * userScale, fitScaleY * userScale);
+      gl.uniform4f(uT0, tr.x * 2 + transOffsetX, -(tr.y * 2), framing.fitScaleX * userScale, framing.fitScaleY * userScale);
       gl.uniform4f(
         uT1,
         -(tr.rotation * Math.PI) / 180,
@@ -1091,7 +1077,7 @@ export class WebGL2Compositor {
         tr.flipV ? -1 : 1
       );
       gl.uniform4f(uTr, wipeFraction, dipDarkness, transBlur, canvasAspect);
-      gl.uniform4f(uCrop, clamp(crop.left / 100, 0, 0.45), clamp(crop.top / 100, 0, 0.45), clamp(crop.right / 100, 0, 0.45), clamp(crop.bottom / 100, 0, 0.45));
+      gl.uniform4f(uCrop, framing.cropL, framing.cropT, framing.cropR, framing.cropB);
       gl.uniform4f(uCk0, kr, kg, kb, ck?.enabled ? 1 : 0);
       gl.uniform4f(uCk1, clamp((ck?.similarity ?? 34) / 100, 0.02, 0.85), clamp((ck?.smoothness ?? 14) / 100, 0.01, 0.5), clamp((ck?.spill ?? 45) / 100, 0, 1), clamp(crop.radius / 100, 0, 0.5));
       const mk = clip.mask;

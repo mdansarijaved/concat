@@ -152,6 +152,8 @@ export interface AiCutoutProps {
   invert: boolean;
 }
 
+export type ClipAspectRatio = 'original' | '16:9' | '9:16' | '1:1' | '4:5' | '4:3' | '21:9';
+
 export interface TransformProps {
   x: number; // normalized offset from center (-0.5..0.5)
   y: number; // normalized offset from center (-0.5..0.5)
@@ -161,6 +163,7 @@ export interface TransformProps {
   flipH?: boolean;
   flipV?: boolean;
   fitMode?: 'cover' | 'contain';
+  aspectRatio?: ClipAspectRatio;
   blendMode?: BlendMode;
   crop?: CropProps;
 }

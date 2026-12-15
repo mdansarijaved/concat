@@ -26,6 +26,7 @@ import {
   type ResolutionCategory,
 } from '../data/resolutionPresets';
 import {
+  ClipAspectRatio,
   EffectPresetId,
   MediaItem,
   Sequence,
@@ -33,6 +34,7 @@ import {
 } from '../types/editor';
 import { createEffectFromPreset, EFFECT_PRESETS } from '../data/initialProject';
 import { evaluateClipTransform, upsertOrRemoveKeyframe } from '../engine/keyframes';
+import { CLIP_ASPECT_RATIO_OPTIONS, computeClipFraming } from '../engine/clipFraming';
 import { playbackClock } from '../engine/playbackClock';
 import { HybridCompositor } from '../engine/webgpuCompositor';
 import { aiSegmentationEngine } from '../engine/aiSegmentation';
@@ -254,9 +256,17 @@ export function PreviewPanel({
           vidBoxEl.style.display = 'none';
         } else {
           const tr = evaluateClipTransform(clip, t);
+          const media = clip.mediaId ? mediaMapRef.current.get(clip.mediaId) : undefined;
+          const framing = computeClipFraming(
+            media?.width || seq.width || 1920,
+            media?.height || seq.height || 1080,
+            seq.width || 1920,
+            seq.height || 1080,
+            tr
+          );
           const scaleFactor = clamp(tr.scale / 100, 0.1, 3.0);
-          const w = Math.max(24, box.width * scaleFactor - 4);
-          const h = Math.max(18, box.height * scaleFactor - 4);
+          const w = Math.max(24, box.width * framing.gizmoWidthRatio * scaleFactor - 4);
+          const h = Math.max(18, box.height * framing.gizmoHeightRatio * scaleFactor - 4);
           const cx = box.width * (0.5 + tr.x);
           const cy = box.height * (0.5 + tr.y);
           vidBoxEl.style.display = 'block';
@@ -266,7 +276,8 @@ export function PreviewPanel({
           vidBoxEl.style.height = `${h}px`;
           vidBoxEl.style.transform = `rotate(${tr.rotation}deg)`;
           if (videoBadgeRef.current) {
-            videoBadgeRef.current.textContent = `${Math.round(tr.scale)}% · ${Math.round(tr.rotation)}°`;
+            const arPrefix = tr.aspectRatio && tr.aspectRatio !== 'original' ? `${tr.aspectRatio} · ` : '';
+            videoBadgeRef.current.textContent = `${arPrefix}${Math.round(tr.scale)}% · ${Math.round(tr.rotation)}°`;
           }
         }
       }
@@ -1966,14 +1977,73 @@ export function PreviewPanel({
           <div style={{ position: 'relative' }}>
             <button
               className="compact-select-btn"
-              title="Aspect Ratio"
+              title="Clip & Timeline Aspect Ratio"
               onClick={() => setOpenMenu(openMenu === 'aspect' ? null : 'aspect')}
             >
               <Monitor size={11} />
               <ChevronDown size={10} />
             </button>
             {openMenu === 'aspect' && (
-              <div className="dropdown-menu align-right" style={{ bottom: 'calc(100% + 4px)', top: 'auto', minWidth: 162 }}>
+              <div className="dropdown-menu align-right" style={{ bottom: 'calc(100% + 4px)', top: 'auto', minWidth: 196 }}>
+                {selectedClip && selectedClip.type === 'video' && (
+                  <>
+                    <div
+                      style={{
+                        padding: '4px 9px 3px',
+                        fontSize: 9.5,
+                        fontWeight: 600,
+                        letterSpacing: '0.04em',
+                        textTransform: 'uppercase',
+                        color: 'var(--fcp-blue-bright)',
+                      }}
+                    >
+                      Selected Clip Only
+                    </div>
+                    {CLIP_ASPECT_RATIO_OPTIONS.filter((o) =>
+                      ['original', '16:9', '9:16', '1:1', '4:5'].includes(o.id)
+                    ).map((opt) => {
+                      const active = (selectedClip.transform?.aspectRatio || 'original') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          className="dropdown-item"
+                          onClick={() => {
+                            onUpdateClip(selectedClip.id, (c) => ({
+                              ...c,
+                              transform: {
+                                ...(c.transform || {
+                                  x: 0,
+                                  y: 0,
+                                  scale: 100,
+                                  rotation: 0,
+                                  opacity: 100,
+                                }),
+                                aspectRatio: opt.id as ClipAspectRatio,
+                              },
+                            }));
+                            setOpenMenu(null);
+                          }}
+                        >
+                          <span>Clip: {opt.label}</span>
+                          {active && <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--fcp-blue-bright)' }}>✓</span>}
+                        </button>
+                      );
+                    })}
+                    <div style={{ height: 1, background: 'var(--border-card)', margin: '4px 6px' }} />
+                  </>
+                )}
+                <div
+                  style={{
+                    padding: '4px 9px 3px',
+                    fontSize: 9.5,
+                    fontWeight: 600,
+                    letterSpacing: '0.04em',
+                    textTransform: 'uppercase',
+                    color: 'var(--ink-muted)',
+                  }}
+                >
+                  Timeline Canvas (All Clips)
+                </div>
                 <button
                   className="dropdown-item"
                   onClick={() => {
