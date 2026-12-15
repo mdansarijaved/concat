@@ -149,59 +149,47 @@ export function ProjectsModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '13px 16px',
-            borderBottom: '1px solid var(--border-panel)',
-          }}
-        >
+        <div className="modal-rail-header" style={{ height: 44, padding: '0 14px' }}>
           <div
             id="projects-modal-title"
-            style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}
+            style={{ display: 'flex', alignItems: 'center', gap: 8 }}
           >
-            <FolderOpen size={15} color="#f26353" />
-            <span>Projects · Browser Vault</span>
+            <FolderOpen size={14} color="var(--fcp-blue-bright)" />
             <span
               style={{
-                fontSize: 10.5,
-                fontWeight: 500,
-                padding: '1px 7px',
-                borderRadius: 999,
-                background: 'rgba(255,255,255,0.06)',
-                color: 'var(--text-secondary)',
-                fontVariantNumeric: 'tabular-nums',
+                fontSize: 13,
+                fontWeight: 600,
+                color: 'var(--ink-primary)',
               }}
             >
-              {projects.length}
+              Projects Library
             </span>
+            <span className="spec-chip">{projects.length}</span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button
               className="compact-select-btn"
-              style={{ height: 27, padding: '0 10px', gap: 5 }}
+              style={{ height: 26, padding: '0 10px', gap: 5 }}
               onClick={() => {
                 onClose();
                 onImportProjectJson();
               }}
             >
-              <Upload size={12} />
+              <Upload size={11.5} />
               <span>Import .json</span>
             </button>
             <button
               className="export-btn"
-              style={{ height: 27, padding: '0 12px', gap: 5 }}
+              style={{ height: 26, padding: '0 12px', gap: 5 }}
               disabled={busyId !== null}
               onClick={handleCreate}
             >
-              <Plus size={13} />
+              <Plus size={12.5} />
               <span>New Project</span>
             </button>
             <button className="icon-btn" onClick={onClose} aria-label="Close projects hub">
-              <X size={15} />
+              <X size={14} />
             </button>
           </div>
         </div>
@@ -213,26 +201,27 @@ export function ProjectsModal({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 12,
-            padding: '9px 16px',
-            background: '#121212',
-            borderBottom: '1px solid var(--border-panel)',
+            padding: '8px 14px',
+            background: 'var(--bg-secondary)',
+            borderBottom: '1px solid var(--rule-hairline)',
             fontSize: 11,
-            color: 'var(--text-secondary)',
+            color: 'var(--ink-secondary)',
           }}
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <HardDrive size={12} color="#f26353" />
+            <HardDrive size={12} color="var(--fcp-blue-bright)" style={{ flexShrink: 0 }} />
             <span>
-              Projects &amp; imported local media auto-save to this browser&apos;s{' '}
-              {storage?.opfsSupported ? 'OPFS disk vault' : 'IndexedDB vault'} — close the tab anytime and resume days later.
+              Projects &amp; local media auto-save to this browser&apos;s{' '}
+              {storage?.opfsSupported ? 'OPFS disk vault' : 'IndexedDB vault'}.
             </span>
           </span>
           {storage && (
             <span
               style={{
                 flexShrink: 0,
+                fontFamily: 'var(--font-mono)',
                 fontVariantNumeric: 'tabular-nums',
-                color: 'var(--text-muted)',
+                color: 'var(--ink-muted)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 6,
@@ -243,17 +232,7 @@ export function ProjectsModal({
                 {storage.quotaBytes > 0 ? ` / ${formatStorageSize(storage.quotaBytes)}` : ''}
               </span>
               {storage.persisted && (
-                <span
-                  style={{
-                    color: '#86efac',
-                    background: 'rgba(68, 181, 109, 0.14)',
-                    border: '1px solid rgba(68, 181, 109, 0.35)',
-                    borderRadius: 4,
-                    padding: '1px 5px',
-                    fontSize: 9.5,
-                    fontWeight: 600,
-                  }}
-                >
+                <span className="spec-chip" style={{ borderColor: 'rgba(48, 209, 88, 0.45)', color: 'var(--fcp-green)' }}>
                   Persistent
                 </span>
               )}
@@ -264,7 +243,7 @@ export function ProjectsModal({
         {/* Project Cards Grid */}
         <div
           style={{
-            padding: 16,
+            padding: 14,
             overflowY: 'auto',
             flex: 1,
             display: 'grid',
@@ -279,8 +258,8 @@ export function ProjectsModal({
                 gridColumn: '1 / -1',
                 padding: '36px 0',
                 textAlign: 'center',
-                color: 'var(--text-muted)',
-                fontSize: 12,
+                color: 'var(--ink-muted)',
+                fontSize: 11,
               }}
             >
               Loading saved projects…
@@ -291,8 +270,8 @@ export function ProjectsModal({
                 gridColumn: '1 / -1',
                 padding: '36px 0',
                 textAlign: 'center',
-                color: 'var(--text-muted)',
-                fontSize: 12,
+                color: 'var(--ink-muted)',
+                fontSize: 11,
               }}
             >
               No saved projects yet. Click &ldquo;New Project&rdquo; to create one.
@@ -307,13 +286,13 @@ export function ProjectsModal({
                 <div
                   key={proj.id}
                   style={{
-                    background: isActive ? '#1e1919' : '#161616',
-                    border: `1px solid ${isActive ? 'rgba(230, 75, 60, 0.55)' : 'var(--border-panel)'}`,
+                    background: isActive ? 'var(--fcp-blue-dim)' : 'var(--bg-secondary)',
+                    border: `${isActive ? '1.5px' : '1px'} solid ${isActive ? 'var(--fcp-blue)' : 'var(--border-card)'}`,
                     borderRadius: 8,
                     overflow: 'hidden',
                     display: 'flex',
                     flexDirection: 'column',
-                    transition: 'border-color 0.15s ease',
+                    transition: 'border-color 0.14s ease',
                   }}
                 >
                   {/* Poster Preview */}
@@ -324,9 +303,9 @@ export function ProjectsModal({
                       position: 'relative',
                       width: '100%',
                       aspectRatio: '16 / 9',
-                      background: '#0c0c0c',
+                      background: '#0d0d0e',
                       overflow: 'hidden',
-                      borderBottom: '1px solid var(--border-panel)',
+                      borderBottom: '1px solid var(--rule-hairline)',
                       cursor: 'pointer',
                       padding: 0,
                       display: 'block',
@@ -347,7 +326,7 @@ export function ProjectsModal({
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          color: '#525252',
+                          color: '#636366',
                         }}
                       >
                         <Film size={24} />
@@ -365,15 +344,14 @@ export function ProjectsModal({
                           gap: 4,
                           padding: '2px 7px',
                           borderRadius: 4,
-                          background: 'rgba(230, 75, 60, 0.92)',
+                          backgroundColor: 'var(--fcp-blue)',
                           color: '#ffffff',
-                          fontSize: 9.5,
-                          fontWeight: 700,
-                          letterSpacing: '0.04em',
+                          fontSize: 10,
+                          fontWeight: 600,
                         }}
                       >
-                        <Check size={10} strokeWidth={3} />
-                        ACTIVE
+                        <Check size={9.5} strokeWidth={3} />
+                        Active
                       </span>
                     )}
 
@@ -384,9 +362,12 @@ export function ProjectsModal({
                         right: 7,
                         padding: '2px 6px',
                         borderRadius: 4,
-                        background: 'rgba(0, 0, 0, 0.72)',
-                        color: '#e5e5e5',
-                        fontSize: 10,
+                        background: 'rgba(18, 18, 20, 0.84)',
+                        border: '1px solid rgba(255, 255, 255, 0.12)',
+                        color: '#e5e5ea',
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: 9.5,
+                        fontWeight: 600,
                         fontVariantNumeric: 'tabular-nums',
                       }}
                     >
@@ -400,10 +381,12 @@ export function ProjectsModal({
                         right: 7,
                         padding: '2px 6px',
                         borderRadius: 4,
-                        background: 'rgba(0, 0, 0, 0.76)',
-                        color: '#ffffff',
-                        fontSize: 10,
+                        background: 'rgba(18, 18, 20, 0.88)',
+                        border: '1px solid rgba(255, 255, 255, 0.12)',
+                        color: '#f2f2f7',
                         fontFamily: 'var(--font-mono)',
+                        fontSize: 9.5,
+                        fontWeight: 600,
                         fontVariantNumeric: 'tabular-nums',
                       }}
                     >
@@ -419,7 +402,7 @@ export function ProjectsModal({
                           style={{
                             fontSize: 12.5,
                             fontWeight: 600,
-                            color: 'var(--text-primary)',
+                            color: 'var(--ink-primary)',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
@@ -432,7 +415,7 @@ export function ProjectsModal({
                           style={{
                             marginTop: 2,
                             fontSize: 10.5,
-                            color: 'var(--text-muted)',
+                            color: 'var(--ink-muted)',
                             display: 'flex',
                             alignItems: 'center',
                             gap: 6,
@@ -454,14 +437,8 @@ export function ProjectsModal({
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                       <button
                         type="button"
-                        className="compact-select-btn"
-                        style={{
-                          height: 26,
-                          padding: '0 10px',
-                          background: isActive ? 'rgba(230, 75, 60, 0.16)' : undefined,
-                          borderColor: isActive ? 'rgba(230, 75, 60, 0.45)' : undefined,
-                          color: isActive ? '#fca5a5' : undefined,
-                        }}
+                        className={`compact-select-btn ${isActive ? 'active' : ''}`}
+                        style={{ height: 25, padding: '0 10px' }}
                         disabled={isBusy}
                         onClick={() => void handleOpen(proj.id)}
                       >
@@ -472,34 +449,35 @@ export function ProjectsModal({
                         <button
                           type="button"
                           className="icon-btn"
-                          style={{ width: 26, height: 26 }}
+                          style={{ width: 25, height: 25 }}
                           title="Duplicate Project"
                           disabled={isBusy}
                           onClick={() => void handleDuplicate(proj.id)}
                         >
-                          <Copy size={12.5} />
+                          <Copy size={12} />
                         </button>
                         <button
                           type="button"
                           className="icon-btn"
-                          style={{ width: 26, height: 26 }}
+                          style={{ width: 25, height: 25 }}
                           title="Download .concat.json Backup"
                           disabled={isBusy}
                           onClick={() => void onExportProjectJsonById(proj.id)}
                         >
-                          <Download size={12.5} />
+                          <Download size={12} />
                         </button>
                         {projects.length > 1 && (
                           <button
                             type="button"
                             className="icon-btn"
                             style={{
-                              width: confirmingDelete ? 'auto' : 26,
-                              height: 26,
+                              width: confirmingDelete ? 'auto' : 25,
+                              height: 25,
                               padding: confirmingDelete ? '0 7px' : 0,
-                              color: confirmingDelete ? '#fca5a5' : undefined,
-                              background: confirmingDelete ? 'rgba(239, 68, 68, 0.2)' : undefined,
-                              fontSize: 10,
+                              color: confirmingDelete ? '#ffffff' : undefined,
+                              background: confirmingDelete ? 'var(--fcp-red)' : undefined,
+                              borderColor: confirmingDelete ? 'var(--fcp-red)' : undefined,
+                              fontSize: 10.5,
                               fontWeight: 600,
                             }}
                             title={confirmingDelete ? 'Click again to permanently delete' : 'Delete Project'}
@@ -509,7 +487,7 @@ export function ProjectsModal({
                               if (confirmingDelete) setConfirmDeleteId(null);
                             }}
                           >
-                            {confirmingDelete ? 'Delete?' : <Trash2 size={12.5} />}
+                            {confirmingDelete ? 'Delete?' : <Trash2 size={12} />}
                           </button>
                         )}
                       </div>

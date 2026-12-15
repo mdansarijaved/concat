@@ -569,11 +569,11 @@ export function renderCompositeFrame(
   // Optional Safe Area Guides
   if (options?.safeGuides) {
     ctx.save();
-    ctx.strokeStyle = 'rgba(230, 75, 60, 0.48)';
+    ctx.strokeStyle = 'rgba(226, 32, 28, 0.56)';
     ctx.lineWidth = Math.max(1, width / 960);
     ctx.setLineDash([6, 6]);
     ctx.strokeRect(width * 0.05, height * 0.05, width * 0.9, height * 0.9);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.strokeStyle = 'rgba(228, 255, 242, 0.24)';
     ctx.strokeRect(width * 0.1, height * 0.1, width * 0.8, height * 0.8);
     // Center crosshair
     ctx.beginPath();

@@ -234,42 +234,32 @@ export function AiTranscribeModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '13px 16px',
-            borderBottom: '1px solid var(--border-panel)',
-          }}
-        >
+        <div className="modal-rail-header">
           <div
             id="ai-transcribe-title"
-            style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}
+            style={{ display: 'flex', alignItems: 'center', gap: 8 }}
           >
-            <Subtitles size={15} color="#f26353" />
-            <span>AI Transcription &amp; Auto Captions</span>
+            <Subtitles size={14} color="var(--fcp-blue-bright)" />
             <span
               style={{
-                fontSize: 9.5,
+                fontSize: 13,
                 fontWeight: 600,
-                padding: '2px 6px',
-                borderRadius: 4,
-                background: 'rgba(68, 181, 109, 0.14)',
-                border: '1px solid rgba(68, 181, 109, 0.35)',
-                color: '#86efac',
+                color: 'var(--ink-primary)',
               }}
             >
-              On-Device Whisper
+              Captions &amp; Transcription
+            </span>
+            <span className="spec-chip">
+              Local Whisper
             </span>
           </div>
           <button className="icon-btn" onClick={handleCancel} aria-label="Close transcription modal">
-            <X size={15} />
+            <X size={14} />
           </button>
         </div>
 
         {/* Configuration Controls */}
-        <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 10, borderBottom: '1px solid var(--border-panel)' }}>
+        <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 10, borderBottom: '1px solid var(--rule-hairline)' }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span className="prop-label">Audio Source</span>
@@ -331,13 +321,10 @@ export function AiTranscribeModal({
                     <button
                       key={id}
                       type="button"
-                      className="anim-preset-chip"
+                      className={`anim-preset-chip ${active ? 'active' : ''}`}
                       style={{
                         justifyContent: 'center',
                         padding: '5px 4px',
-                        borderColor: active ? '#e64b3c' : undefined,
-                        color: active ? '#f26353' : undefined,
-                        background: active ? 'rgba(230, 75, 60, 0.14)' : undefined,
                       }}
                       onClick={() => setCaptionStyle(id)}
                     >
@@ -367,12 +354,12 @@ export function AiTranscribeModal({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 2 }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 11.5, color: 'var(--ink-secondary)', cursor: 'pointer' }}>
               <input
                 type="checkbox"
                 checked={replaceExisting}
                 onChange={(e) => setReplaceExisting(e.target.checked)}
-                style={{ accentColor: '#e64b3c' }}
+                style={{ accentColor: 'var(--fcp-blue)' }}
               />
               <span>Replace overlapping text clips in this range</span>
             </label>
@@ -380,19 +367,19 @@ export function AiTranscribeModal({
             <button
               type="button"
               className="export-btn"
-              style={{ height: 29, padding: '0 14px', gap: 6 }}
+              style={{ height: 28, padding: '0 14px', gap: 6 }}
               disabled={status === 'working'}
               onClick={() => void handleStartTranscription()}
             >
               {status === 'working' ? (
                 <>
-                  <Loader2 size={13} className="animate-spin" />
+                  <Loader2 size={12.5} className="animate-spin" />
                   <span>Transcribing…</span>
                 </>
               ) : (
                 <>
-                  <Sparkles size={13} />
-                  <span>{segments.length > 0 ? 'Re-Transcribe Audio' : 'Transcribe Audio'}</span>
+                  <Sparkles size={12.5} />
+                  <span>{segments.length > 0 ? 'Re-Transcribe' : 'Transcribe Audio'}</span>
                 </>
               )}
             </button>
@@ -400,19 +387,20 @@ export function AiTranscribeModal({
 
           {status === 'working' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5, paddingTop: 2 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#e5e5e5' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--ink-primary)' }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Loader2 size={12} className="animate-spin" />
+                  <Loader2 size={12} className="animate-spin" color="var(--fcp-blue-bright)" />
                   {phase}
                 </span>
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>{progress}%</span>
+                <span style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: 'var(--fcp-blue-bright)', fontWeight: 600 }}>{progress}%</span>
               </div>
-              <div style={{ height: 5, borderRadius: 999, background: '#262626', overflow: 'hidden' }}>
+              <div style={{ height: 6, borderRadius: 3, background: 'var(--bg-secondary)', border: '1px solid var(--border-card)', overflow: 'hidden' }}>
                 <div
                   style={{
                     width: `${progress}%`,
                     height: '100%',
-                    background: 'linear-gradient(90deg, #c93b2d, #f26353)',
+                    borderRadius: 3,
+                    background: 'linear-gradient(90deg, var(--fcp-blue), var(--fcp-blue-bright))',
                     transition: 'width 0.15s ease',
                   }}
                 />
@@ -428,15 +416,16 @@ export function AiTranscribeModal({
                 justifyContent: 'space-between',
                 gap: 10,
                 padding: '9px 12px',
-                borderRadius: 7,
-                background: 'rgba(245, 158, 11, 0.12)',
-                border: '1px solid rgba(245, 158, 11, 0.35)',
-                color: '#fde68a',
+                borderRadius: 6,
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border-card)',
+                borderLeft: '3px solid var(--fcp-yellow)',
+                color: 'var(--ink-primary)',
                 fontSize: 11,
               }}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Mic size={13} color="#fbbf24" style={{ flexShrink: 0 }} />
+                <Mic size={13} color="var(--fcp-yellow)" style={{ flexShrink: 0 }} />
                 <span>
                   No real spoken audio track found in this range. Import a video/audio file with speech or record a voiceover first.
                 </span>
@@ -451,7 +440,7 @@ export function AiTranscribeModal({
                 }}
               >
                 <Upload size={11.5} />
-                <span>Import Media…</span>
+                <span>Import Media</span>
               </button>
             </div>
           )}
@@ -463,10 +452,10 @@ export function AiTranscribeModal({
                 alignItems: 'center',
                 gap: 7,
                 padding: '8px 11px',
-                borderRadius: 7,
-                background: 'rgba(248, 113, 113, 0.14)',
-                border: '1px solid rgba(248, 113, 113, 0.4)',
-                color: '#fca5a5',
+                borderRadius: 6,
+                background: 'rgba(255, 69, 58, 0.14)',
+                border: '1px solid var(--fcp-red)',
+                color: 'var(--fcp-red)',
                 fontSize: 11,
               }}
             >
@@ -486,25 +475,25 @@ export function AiTranscribeModal({
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   gap: 8,
-                  padding: '8px 16px',
-                  background: '#121212',
-                  borderBottom: '1px solid var(--border-panel)',
+                  padding: '8px 14px',
+                  background: 'var(--bg-secondary)',
+                  borderBottom: '1px solid var(--rule-hairline)',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--text-secondary)' }}>
-                  <span style={{ fontWeight: 600, color: '#e5e5e5' }}>{segments.length} captions</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--ink-secondary)' }}>
+                  <span style={{ fontWeight: 600, color: 'var(--ink-primary)' }}>{segments.length} Captions</span>
                   {elapsedSec !== null && (
-                    <span style={{ color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
-                      Transcribed in {elapsedSec.toFixed(1)}s
+                    <span style={{ color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>
+                      {elapsedSec.toFixed(1)}s
                     </span>
                   )}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <div className="media-search-compact" style={{ width: 175 }}>
-                    <Search size={11} color="var(--text-muted)" />
+                  <div className="search-input-wrap" style={{ width: 175 }}>
+                    <Search size={11} color="var(--ink-muted)" />
                     <input
-                      className="library-search-input"
+                      className="search-input"
                       placeholder="Search transcript…"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
@@ -513,32 +502,32 @@ export function AiTranscribeModal({
                   <button
                     type="button"
                     className="compact-select-btn"
-                    style={{ height: 24, padding: '0 8px', fontSize: 10.5, gap: 4 }}
+                    style={{ height: 24, padding: '0 8px', gap: 4 }}
                     onClick={() => void handleCopyFullText()}
                     title="Copy full plain-text transcript"
                   >
-                    {copiedFull ? <Check size={11} color="#86efac" /> : <Copy size={11} />}
+                    {copiedFull ? <Check size={11} color="var(--fcp-green)" /> : <Copy size={11} />}
                     <span>{copiedFull ? 'Copied' : 'Copy'}</span>
                   </button>
                   <button
                     type="button"
                     className="compact-select-btn"
-                    style={{ height: 24, padding: '0 8px', fontSize: 10.5, gap: 4 }}
+                    style={{ height: 24, padding: '0 8px', gap: 4 }}
                     onClick={() => downloadSubtitleFile('srt')}
                     title="Export standard SubRip (.srt)"
                   >
                     <Download size={11} />
-                    <span>.SRT</span>
+                    <span>.srt</span>
                   </button>
                   <button
                     type="button"
                     className="compact-select-btn"
-                    style={{ height: 24, padding: '0 8px', fontSize: 10.5, gap: 4 }}
+                    style={{ height: 24, padding: '0 8px', gap: 4 }}
                     onClick={() => downloadSubtitleFile('vtt')}
                     title="Export WebVTT (.vtt)"
                   >
                     <Download size={11} />
-                    <span>.VTT</span>
+                    <span>.vtt</span>
                   </button>
                 </div>
               </div>
@@ -562,23 +551,24 @@ export function AiTranscribeModal({
                       gap: 8,
                       padding: '5px 8px',
                       borderRadius: 6,
-                      background: '#161616',
-                      border: '1px solid var(--border-panel)',
+                      background: 'var(--bg-secondary)',
+                      border: '1px solid var(--border-card)',
                     }}
                   >
                     <button
                       type="button"
                       onClick={() => onSeek(seg.startTime)}
-                      title="Jump studio playhead to this caption"
+                      title="Jump playhead to this caption"
                       style={{
                         flexShrink: 0,
                         padding: '3px 7px',
                         borderRadius: 4,
-                        background: 'rgba(230, 75, 60, 0.14)',
-                        border: '1px solid rgba(230, 75, 60, 0.35)',
-                        color: '#fca5a5',
-                        fontSize: 10,
+                        background: 'var(--fcp-blue-dim)',
+                        border: '1px solid var(--fcp-blue)',
+                        color: 'var(--fcp-blue-bright)',
                         fontFamily: 'var(--font-mono)',
+                        fontSize: 10,
+                        fontWeight: 600,
                         fontVariantNumeric: 'tabular-nums',
                         cursor: 'pointer',
                       }}
@@ -587,7 +577,7 @@ export function AiTranscribeModal({
                     </button>
                     <input
                       className="studio-num-input"
-                      style={{ flex: 1, textAlign: 'left', padding: '4px 8px', fontSize: 12 }}
+                      style={{ flex: 1, textAlign: 'left', padding: '4px 8px', fontSize: 11.5, fontFamily: 'var(--font-ui)' }}
                       value={seg.text}
                       aria-label="Edit caption text"
                       onChange={(e) => {
@@ -621,16 +611,16 @@ export function AiTranscribeModal({
                 padding: '28px 24px',
                 gap: 6,
                 textAlign: 'center',
-                color: 'var(--text-muted)',
+                color: 'var(--ink-muted)',
               }}
             >
-              <Subtitles size={22} color="#525252" />
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>
-                Ready to transcribe speech privately on your device
+              <Subtitles size={22} color="var(--fcp-blue-bright)" />
+              <div style={{ fontSize: 12.5, color: 'var(--ink-primary)', fontWeight: 600 }}>
+                Ready to transcribe speech privately on-device
               </div>
-              <div style={{ fontSize: 11, maxWidth: 440, lineHeight: 1.45 }}>
-                Click <strong>Transcribe Audio</strong> to run OpenAI Whisper locally in a background Web Worker.
-                Edit any line, jump to timestamps, export <code>.SRT</code>/<code>.VTT</code>, or apply synced captions straight to your timeline.
+              <div style={{ fontSize: 11.5, maxWidth: 440, lineHeight: 1.5 }}>
+                Click <strong>Transcribe Audio</strong> to run Whisper locally in a background Web Worker.
+                Edit any line, jump to timestamps, export <code>.srt</code>/<code>.vtt</code>, or apply synced captions straight to your timeline.
               </div>
             </div>
           )}
@@ -643,33 +633,33 @@ export function AiTranscribeModal({
             justifyContent: 'space-between',
             alignItems: 'center',
             gap: 8,
-            padding: '11px 16px',
-            borderTop: '1px solid var(--border-panel)',
-            background: '#121212',
+            padding: '10px 14px',
+            borderTop: '1px solid var(--rule-hairline)',
+            background: 'var(--bg-rail)',
           }}
         >
-          <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+          <span style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
             {activeModelDef.meta}
           </span>
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               className="compact-select-btn"
-              style={{ height: 30, padding: '0 14px' }}
+              style={{ height: 28, padding: '0 14px' }}
               onClick={handleCancel}
             >
               {status === 'working' ? 'Cancel' : 'Close'}
             </button>
             <button
               className="export-btn"
-              style={{ height: 30, padding: '0 16px' }}
+              style={{ height: 28, padding: '0 16px' }}
               disabled={segments.length === 0 || status === 'working'}
               onClick={handleApply}
             >
-              <Subtitles size={13} />
+              <Subtitles size={12.5} />
               <span>
                 {segments.length > 0
-                  ? `Apply ${segments.length} Captions to Timeline`
-                  : 'Apply Captions to Timeline'}
+                  ? `Apply ${segments.length} Captions`
+                  : 'Apply Captions'}
               </span>
             </button>
           </div>

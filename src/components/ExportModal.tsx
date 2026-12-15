@@ -381,24 +381,24 @@ export function ExportModal({
         style={{ width: 520 }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '13px 16px',
-            borderBottom: '1px solid var(--border-panel)',
-          }}
-        >
+        <div className="modal-rail-header">
           <div
             id="export-modal-title"
-            style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}
+            style={{ display: 'flex', alignItems: 'center', gap: 8 }}
           >
-            <Film size={15} color="#f0f0f0" />
-            <span>Export Master · {dims.w} × {dims.h} MP4</span>
+            <Film size={14} color="var(--fcp-blue-bright)" />
+            <span
+              style={{
+                fontSize: 13,
+                fontWeight: 600,
+                color: 'var(--ink-primary)',
+              }}
+            >
+              Export Master File · {dims.w} × {dims.h} MP4
+            </span>
           </div>
-          <button className="icon-btn" onClick={handleClose}>
-            <X size={15} />
+          <button className="icon-btn" onClick={handleClose} aria-label="Close export modal">
+            <X size={14} />
           </button>
         </div>
 
@@ -409,9 +409,9 @@ export function ExportModal({
             style={{
               height: status === 'rendering' || status === 'done' ? 140 : 0,
               overflow: 'hidden',
-              borderRadius: 8,
-              background: '#0a0a0a',
-              border: status === 'rendering' || status === 'done' ? '1px solid var(--border-subtle)' : 'none',
+              background: '#0d0d0e',
+              borderRadius: 6,
+              border: status === 'rendering' || status === 'done' ? '1px solid var(--border-card)' : 'none',
               transition: 'height 0.2s ease',
             }}
           />
@@ -583,7 +583,7 @@ export function ExportModal({
           {supportsDiskStreaming && (
             <div className="prop-row">
               <span className="prop-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <HardDrive size={12} color={streamToDisk ? '#f26353' : '#888888'} />
+                <HardDrive size={12} color={streamToDisk ? 'var(--fcp-blue-bright)' : 'var(--ink-muted)'} />
                 Stream Direct to Disk
               </span>
               <button
@@ -605,49 +605,52 @@ export function ExportModal({
 
           <div
             style={{
-              background: '#111111',
-              border: '1px solid var(--border-panel)',
-              borderRadius: 8,
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border-card)',
+              borderLeft: '3px solid var(--fcp-blue)',
+              borderRadius: 6,
               padding: '9px 12px',
               display: 'flex',
               flexDirection: 'column',
               gap: 5,
               fontSize: 11,
-              color: 'var(--text-secondary)',
+              color: 'var(--ink-secondary)',
               fontVariantNumeric: 'tabular-nums',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <Cpu size={12} color="#f26353" />
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--ink-primary)', fontWeight: 600 }}>
+                <Cpu size={12} color="var(--fcp-blue-bright)" />
                 {dims.w} × {dims.h} · {fps} fps · {expectedTotalFrames.toLocaleString()}f
               </span>
-              <span>Duration: {formatTimecode(exportDuration, sequence.fps)}</span>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5 }}>
+                Duration: {formatTimecode(exportDuration, sequence.fps)}
+              </span>
             </div>
             <div
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                color: 'var(--text-muted)',
+                color: 'var(--ink-muted)',
                 fontSize: 10.5,
               }}
             >
               <span>{storageModeNote}</span>
-              <span>Est. Size: ~{formatBytes(estimatedBytes)}</span>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5 }}>Est. Size: ~{formatBytes(estimatedBytes)}</span>
             </div>
           </div>
 
           {isLongForm && !streamToDisk && (
             <div
               style={{
-                padding: '7px 10px',
-                borderRadius: 7,
-                background: 'rgba(245, 158, 11, 0.1)',
-                border: '1px solid rgba(245, 158, 11, 0.3)',
-                color: '#fcd34d',
-                fontSize: 10.5,
-                lineHeight: 1.4,
+                padding: '8px 10px',
+                background: 'var(--fcp-blue-dim)',
+                border: '1px solid var(--fcp-blue)',
+                borderRadius: 6,
+                color: 'var(--ink-primary)',
+                fontSize: 11,
+                lineHeight: 1.45,
               }}
             >
               {supportsDiskStreaming
@@ -658,20 +661,21 @@ export function ExportModal({
 
           {status === 'rendering' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#e5e5e5' }}>
-                  <Loader2 size={13} className="animate-spin" />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--ink-primary)' }}>
+                  <Loader2 size={12.5} className="animate-spin" color="var(--fcp-blue-bright)" />
                   {renderMeta.backend} · {renderMeta.phase} · {renderMeta.frame.toLocaleString()}/
                   {renderMeta.totalFrames.toLocaleString()}
                 </span>
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>{progress}%</span>
+                <span style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: 'var(--fcp-blue-bright)', fontWeight: 600 }}>{progress}%</span>
               </div>
-              <div style={{ height: 6, borderRadius: 999, background: '#262626', overflow: 'hidden' }}>
+              <div style={{ height: 6, borderRadius: 3, background: 'var(--bg-secondary)', border: '1px solid var(--border-card)', overflow: 'hidden' }}>
                 <div
                   style={{
                     width: `${progress}%`,
                     height: '100%',
-                    background: 'linear-gradient(90deg, #c93b2d, #f26353)',
+                    borderRadius: 3,
+                    background: 'linear-gradient(90deg, var(--fcp-blue), var(--fcp-blue-bright))',
                     transition: 'width 0.1s linear',
                   }}
                 />
@@ -681,7 +685,8 @@ export function ExportModal({
                   display: 'flex',
                   justifyContent: 'space-between',
                   fontSize: 10.5,
-                  color: 'var(--text-muted)',
+                  color: 'var(--ink-muted)',
+                  fontFamily: 'var(--font-mono)',
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
@@ -704,20 +709,21 @@ export function ExportModal({
                 justifyContent: 'space-between',
                 gap: 8,
                 padding: '9px 12px',
-                borderRadius: 8,
-                background: 'rgba(68, 181, 109, 0.14)',
-                border: '1px solid rgba(68, 181, 109, 0.4)',
-                color: '#86efac',
-                fontSize: 11.5,
+                borderRadius: 6,
+                background: 'rgba(48, 209, 88, 0.1)',
+                border: '1px solid rgba(48, 209, 88, 0.4)',
+                borderLeft: '3px solid var(--fcp-green)',
+                color: 'var(--fcp-green)',
+                fontSize: 11,
               }}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <CheckCircle2 size={14} />
+                <CheckCircle2 size={13.5} />
                 {renderMeta.codecLabel} · {renderMeta.totalFrames.toLocaleString()}f ({fileSizeLabel || 'Ready'})
                 {renderMeta.fps > 0.1 ? ` · ${renderMeta.fps.toFixed(1)} fps` : ''}
               </span>
               {renderMeta.savedToDisk ? (
-                <span style={{ color: '#dcfce7', fontSize: 11 }}>
+                <span style={{ color: 'var(--ink-primary)', fontSize: 10.5 }}>
                   Saved to {renderMeta.savedFileName || 'disk'}
                 </span>
               ) : (
@@ -726,10 +732,11 @@ export function ExportModal({
                     href={downloadUrl}
                     download={`${safeBaseName}.${downloadExt}`}
                     style={{
-                      color: '#ffffff',
+                      color: 'var(--fcp-blue-bright)',
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 4,
+                      fontWeight: 600,
                       textDecoration: 'underline',
                     }}
                   >
@@ -744,11 +751,11 @@ export function ExportModal({
             <div
               style={{
                 padding: '9px 12px',
-                borderRadius: 8,
-                background: 'rgba(248, 113, 113, 0.14)',
-                border: '1px solid rgba(248, 113, 113, 0.4)',
-                color: '#fca5a5',
-                fontSize: 11.5,
+                borderRadius: 6,
+                background: 'rgba(255, 69, 58, 0.14)',
+                border: '1px solid var(--fcp-red)',
+                color: 'var(--fcp-red)',
+                fontSize: 11,
               }}
             >
               {errorMsg}
@@ -761,31 +768,31 @@ export function ExportModal({
             display: 'flex',
             justifyContent: 'flex-end',
             gap: 8,
-            padding: '12px 16px',
-            borderTop: '1px solid var(--border-panel)',
-            background: '#121212',
+            padding: '10px 14px',
+            borderTop: '1px solid var(--rule-hairline)',
+            background: 'var(--bg-rail)',
           }}
         >
           <button
             className="compact-select-btn"
-            style={{ height: 30, padding: '0 14px' }}
+            style={{ height: 28, padding: '0 14px' }}
             onClick={handleClose}
           >
             {status === 'rendering' ? 'Cancel' : 'Close'}
           </button>
           <button
             className="export-btn"
-            style={{ height: 30, padding: '0 16px' }}
+            style={{ height: 28, padding: '0 16px' }}
             disabled={status === 'rendering'}
             onClick={handleStartExport}
           >
-            <Download size={13} />
+            <Download size={12.5} />
             <span>
               {status === 'done'
                 ? 'Export Again'
                 : streamToDisk && supportsDiskStreaming
-                ? 'Choose File & Stream Export'
-                : 'Render & Export'}
+                ? 'Stream to Disk'
+                : 'Export Master'}
             </span>
           </button>
         </div>

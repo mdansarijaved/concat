@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect } from 'react';
-import { Keyboard, X } from 'lucide-react';
+import { X } from 'lucide-react';
 
 interface ShortcutsModalProps {
   onClose: () => void;
@@ -21,8 +21,9 @@ const SHORTCUT_GROUPS = [
     ],
   },
   {
-    title: 'Editing & Timeline',
+    title: 'Final Cut Tools & Timeline',
     items: [
+      ['Select / Blade / Hand Tool', 'A / B / H'],
       ['Split Clip at Playhead', '⌘B'],
       ['Insert Freeze Frame (2s)', '⇧F'],
       ['Delete Selected Clip', '⌫'],
@@ -36,15 +37,17 @@ const SHORTCUT_GROUPS = [
     ],
   },
   {
-    title: 'Studio Workflow',
+    title: 'Workspace & Mastering',
     items: [
       ['Open Command Palette', '⌘K'],
-      ['Keyframe Graph & Easing Editor', 'G'],
-      ['Multi-Track Audio Mixer Console', '⇧M'],
-      ['Grab Gallery Still Frame (PNG)', '⇧S'],
+      ['Toggle Inspector Pane', '⌘4'],
+      ['Toggle Effects / LUTs Drawer', '⌘5'],
+      ['Keyframe Graph Editor', 'G'],
+      ['Multi-Track Audio Mixer', '⇧M'],
+      ['Grab Gallery Still Frame', '⇧S'],
       ['Import Local Video / Audio', '⌘I'],
-      ['Export 4K 60fps Master', '⌘E'],
-      ['Open Shortcuts Cheat Sheet', '?'],
+      ['Share 4K 60fps Master', '⌘E'],
+      ['Open Shortcuts Reference', '?'],
     ],
   },
 ];
@@ -65,31 +68,38 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
         role="dialog"
         aria-modal="true"
         aria-label="Keyboard Shortcuts"
-        style={{ width: 580, maxHeight: '80vh', display: 'flex', flexDirection: 'column' }}
+        style={{ width: 620, maxHeight: '82vh', display: 'flex', flexDirection: 'column' }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '13px 16px',
-            borderBottom: '1px solid var(--border-panel)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}>
-            <Keyboard size={15} color="#e5e5e5" />
-            <span>Studio Keyboard Shortcuts</span>
+        <div className="modal-rail-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span
+              style={{
+                fontSize: 13,
+                fontWeight: 600,
+                color: 'var(--ink-primary)',
+              }}
+            >
+              Keyboard Shortcuts
+            </span>
           </div>
-          <button className="icon-btn" onClick={onClose}>
-            <X size={15} />
+          <button className="icon-btn" onClick={onClose} aria-label="Close shortcuts">
+            <X size={14} />
           </button>
         </div>
 
-        <div style={{ padding: 16, overflowY: 'auto', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+        <div style={{ padding: 16, overflowY: 'auto', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 18 }}>
           {SHORTCUT_GROUPS.map((group) => (
             <div key={group.title} style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: '#d0d0d6', letterSpacing: '-0.01em' }}>
+              <div
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: 'var(--ink-primary)',
+                  paddingBottom: 5,
+                  borderBottom: '1px solid var(--rule-hairline)',
+                }}
+              >
                 {group.title}
               </div>
               {group.items.map(([label, key]) => (
@@ -101,7 +111,7 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
                     alignItems: 'center',
                     gap: 8,
                     fontSize: 11.5,
-                    color: 'var(--text-secondary)',
+                    color: 'var(--ink-secondary)',
                   }}
                 >
                   <span>{label}</span>

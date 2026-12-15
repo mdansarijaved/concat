@@ -1,16 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="concatBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#222222" />
-      <stop offset="100%" stop-color="#121212" />
+    <linearGradient id="fcpBody" x1="0" y1="0" x2="0" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3a3a3d" />
+      <stop offset="100%" stop-color="#1c1c1e" />
     </linearGradient>
-    <linearGradient id="concatAccent" x1="36" y1="42" x2="54" y2="52" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f26353" />
-      <stop offset="100%" stop-color="#d63b2d" />
+    <linearGradient id="fcpClapRainbow" x1="6" y1="6" x2="58" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff375f" />
+      <stop offset="28%" stop-color="#ff9f0a" />
+      <stop offset="56%" stop-color="#30d158" />
+      <stop offset="80%" stop-color="#0a84ff" />
+      <stop offset="100%" stop-color="#bf5af2" />
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#concatBg)" stroke="#333333" stroke-width="2" />
-  <rect x="12" y="14" width="17" height="36" rx="4.2" fill="#f2f2f2" />
-  <rect x="35" y="14" width="17" height="21" rx="4.2" fill="#f2f2f2" fill-opacity="0.55" />
-  <rect x="35" y="41" width="17" height="9" rx="3" fill="url(#concatAccent)" />
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#fcpBody)" stroke="#525257" stroke-width="1.5" />
+  <path d="M9 17C9 12.6 12.6 9 17 9H47C51.4 9 55 12.6 55 17V24H9V17Z" fill="url(#fcpClapRainbow)" />
+  <path d="M18 9H25L19 24H12L18 9Z" fill="#18181a" fill-opacity="0.72" />
+  <path d="M32 9H39L33 24H26L32 9Z" fill="#18181a" fill-opacity="0.72" />
+  <path d="M46 9H52L47 24H40L46 9Z" fill="#18181a" fill-opacity="0.72" />
+  <rect x="9" y="24" width="46" height="2.2" fill="#111113" />
+  <rect x="9" y="26.2" width="46" height="28.8" rx="6" fill="#242426" />
+  <path d="M27.5 34.2L40.5 41L27.5 47.8V34.2Z" fill="#f2f2f7" fill-opacity="0.92" />
 </svg>

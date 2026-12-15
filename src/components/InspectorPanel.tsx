@@ -5,15 +5,21 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  Aperture,
   ChevronDown,
   ChevronRight,
   Diamond,
   Download,
+  Film,
   FlipHorizontal2,
   FlipVertical2,
-  ListFilter,
+  Info,
+  Palette,
   RotateCcw,
+  Sliders,
+  Type,
   Upload,
+  Volume2,
 } from 'lucide-react';
 import {
   STUDIO_FPS_OPTIONS,
@@ -51,7 +57,7 @@ import {
   hasKeyframeNear,
   upsertOrRemoveKeyframe,
 } from '../engine/keyframes';
-import { clamp, uid } from '../utils/timecode';
+import { clamp, formatShortDuration, uid } from '../utils/timecode';
 import { StudioSelect } from './StudioSelect';
 import { ColorWheelControl, HslSecondaryMixer, LiveHistogramScope, ToneCurveEditor } from './ColorScopePanel';
 import { BUILTIN_3D_LUTS, parseCubeLut } from '../engine/cubeLut';
@@ -79,7 +85,7 @@ interface InspectorPanelProps {
   onAddEffectPreset: (presetId: EffectPresetId) => void;
 }
 
-type InspectorTab = 'primary' | 'effects' | 'audio';
+type InspectorTab = 'primary' | 'effects' | 'audio' | 'info';
 
 function ToggleSwitch({
   checked,
@@ -203,14 +209,78 @@ export function InspectorPanel({
   };
 
   const primaryTabLabel = !selectedClip
-    ? 'Canvas'
+    ? 'Sequence'
     : selectedClip.type === 'text'
-    ? 'Text'
+    ? 'Title'
     : selectedClip.type === 'video'
     ? 'Video'
     : selectedClip.type === 'effect'
     ? 'Color'
     : 'Audio';
+
+  const primaryTabIcon = !selectedClip ? (
+    <Sliders size={11.5} />
+  ) : selectedClip.type === 'text' ? (
+    <Type size={11.5} />
+  ) : selectedClip.type === 'video' ? (
+    <Film size={11.5} />
+  ) : selectedClip.type === 'effect' ? (
+    <Palette size={11.5} />
+  ) : (
+    <Volume2 size={11.5} />
+  );
+
+  const roleBadge = !selectedClip
+    ? 'SEQ'
+    : selectedClip.type === 'video'
+    ? 'VID'
+    : selectedClip.type === 'text'
+    ? 'TXT'
+    : selectedClip.type === 'effect'
+    ? 'FX'
+    : 'AUD';
+
+  const handleResetSelectedClip = () => {
+    if (!selectedClip) return;
+    if (selectedClip.type === 'text') {
+      onUpdateClip(selectedClip.id, (c) => ({
+        ...c,
+        textStyle: { ...DEFAULT_TEXT_STYLE },
+        transform: { x: 0, y: 0.37, scale: 69, rotation: 0, opacity: 100 },
+        keyframes: undefined,
+      }));
+    } else if (selectedClip.type === 'video') {
+      onUpdateClip(selectedClip.id, (c) => ({
+        ...c,
+        transform: { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 },
+        chromaKey: undefined,
+        mask: undefined,
+        aiCutout: undefined,
+        keyframes: undefined,
+      }));
+    } else if (selectedClip.type === 'effect' && selectedClip.effect) {
+      onUpdateClip(selectedClip.id, (c) => ({
+        ...c,
+        effect: createEffectFromPreset(c.effect!.preset),
+        keyframes: undefined,
+      }));
+    } else if (selectedClip.type === 'audio') {
+      onUpdateClip(selectedClip.id, (c) => ({
+        ...c,
+        audio: {
+          volume: 100,
+          fadeIn: 0,
+          fadeOut: 0,
+          muted: false,
+          speed: 1,
+          pan: 0,
+          noiseReduction: false,
+          eq: { low: 0, mid: 0, high: 0, compressor: false },
+        },
+        keyframes: undefined,
+      }));
+    }
+  };
 
   const localTime = selectedClip
     ? clamp(currentTime - selectedClip.startTime, 0, Math.max(0.1, selectedClip.duration))
@@ -275,64 +345,85 @@ export function InspectorPanel({
 
   return (
     <aside className="studio-panel inspector-panel" style={{ width }}>
-      {/* Top Segmented Tabs */}
+      {/* Top FCP Contextual Inspector Icon Tabs */}
       <div className="inspector-header">
         <div className="segmented-tabs">
           <button
             className={`segmented-tab ${activeTab === 'primary' ? 'active' : ''}`}
             onClick={() => setActiveTab('primary')}
+            title={`${primaryTabLabel} Inspector`}
           >
-            {primaryTabLabel}
+            {primaryTabIcon}
+            <span>{primaryTabLabel}</span>
           </button>
-          <button
-            className={`segmented-tab ${activeTab === 'effects' ? 'active' : ''}`}
-            onClick={() => setActiveTab('effects')}
-          >
-            Effects
-          </button>
+          {selectedClip && selectedClip.type !== 'audio' && selectedClip.type !== 'effect' && (
+            <button
+              className={`segmented-tab ${activeTab === 'effects' ? 'active' : ''}`}
+              onClick={() => setActiveTab('effects')}
+              title="Color & Optical Effects"
+            >
+              <Aperture size={11.5} />
+              <span>Color</span>
+            </button>
+          )}
           {selectedClip?.type === 'video' && (
             <button
               className={`segmented-tab ${activeTab === 'audio' ? 'active' : ''}`}
               onClick={() => setActiveTab('audio')}
+              title="Audio Mix & Parametric EQ"
             >
-              Audio
+              <Volume2 size={11.5} />
+              <span>Audio</span>
+            </button>
+          )}
+          {selectedClip && (
+            <button
+              className={`segmented-tab ${activeTab === 'info' ? 'active' : ''}`}
+              onClick={() => setActiveTab('info')}
+              title="Sequence Info & Live Broadcast Scopes"
+            >
+              <Info size={11.5} />
+              <span>Info</span>
             </button>
           )}
         </div>
-        <button
-          className="icon-btn"
-          style={{ width: 26, height: 26 }}
-          title="Reset Clip Properties"
-          disabled={!selectedClip}
-          onClick={() => {
-            if (!selectedClip) return;
-            if (selectedClip.type === 'text') {
-              onUpdateClip(selectedClip.id, (c) => ({
-                ...c,
-                textStyle: { ...DEFAULT_TEXT_STYLE },
-                transform: { x: 0, y: 0.37, scale: 69, rotation: 0, opacity: 100 },
-                keyframes: undefined,
-              }));
-            } else if (selectedClip.type === 'video') {
-              onUpdateClip(selectedClip.id, (c) => ({
-                ...c,
-                transform: { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 },
-                chromaKey: undefined,
-                mask: undefined,
-                aiCutout: undefined,
-                keyframes: undefined,
-              }));
-            } else if (selectedClip.type === 'effect' && selectedClip.effect) {
-              onUpdateClip(selectedClip.id, (c) => ({
-                ...c,
-                effect: createEffectFromPreset(c.effect!.preset),
-                keyframes: undefined,
-              }));
-            }
-          }}
-        >
-          <ListFilter size={14} />
-        </button>
+      </div>
+
+      {/* FCP Active Selection Context Rail */}
+      <div className="inspector-context-bar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+          <span className="spec-chip">{roleBadge}</span>
+          <span
+            style={{
+              fontSize: 10.5,
+              fontWeight: 700,
+              color: 'var(--ink-primary)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+            title={selectedClip ? selectedClip.name : sequence.name}
+          >
+            {selectedClip ? selectedClip.name : sequence.name}
+          </span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <span style={{ fontSize: 9.5, color: 'var(--ink-muted)' }}>
+            {selectedClip
+              ? formatShortDuration(selectedClip.duration)
+              : `${sequence.width}×${sequence.height}`}
+          </span>
+          {selectedClip && (
+            <button
+              className="icon-btn"
+              style={{ width: 22, height: 22 }}
+              title="Reset Clip Properties"
+              onClick={handleResetSelectedClip}
+            >
+              <RotateCcw size={11.5} />
+            </button>
+          )}
+        </div>
       </div>
 
       <div
@@ -355,11 +446,11 @@ export function InspectorPanel({
           }
         }}
       >
-        {/* NO CLIP SELECTED -> Sequence Settings + Live 3-Mode Scopes */}
-        {!selectedClip && (
+        {/* NO CLIP SELECTED or INFO TAB -> Sequence Settings + Live 3-Mode Scopes */}
+        {(!selectedClip || activeTab === 'info') && (
           <div className="inspector-section">
             <div className="inspector-section-toggle">
-              <span>Sequence Settings</span>
+              <span>Project Properties</span>
             </div>
             <div className="prop-row">
               <span className="prop-label">Sequence</span>
@@ -647,9 +738,9 @@ export function InspectorPanel({
                         width: '100%',
                         background: 'var(--bg-input)',
                         border: '1px solid var(--border-subtle)',
-                        borderRadius: 6,
+                        borderRadius: 0,
                         padding: '6px 8px',
-                        fontSize: 11.5,
+                        fontSize: 11,
                         resize: 'vertical',
                         outline: 'none',
                       }}
@@ -771,7 +862,7 @@ export function InspectorPanel({
         })()}
 
         {/* EFFECT / COLOR GRADE CLIP INSPECTOR (3-Mode Scopes + 3-Way Wheels + GPU RGB Tone Curves!) */}
-        {selectedClip?.type === 'effect' && selectedClip.effect && (() => {
+        {selectedClip?.type === 'effect' && selectedClip.effect && activeTab !== 'info' && (() => {
           const fx = selectedClip.effect;
           const evalIntensity = evaluateClipEffectIntensity(selectedClip, currentTime);
 
@@ -996,7 +1087,7 @@ export function InspectorPanel({
                       </button>
                     </div>
                     {lutError && (
-                      <div style={{ fontSize: 10.5, color: '#f87171', lineHeight: 1.3 }}>{lutError}</div>
+                      <div style={{ fontSize: 10.5, color: 'var(--fcp-red)', lineHeight: 1.3 }}>{lutError}</div>
                     )}
                   </div>
                 );
@@ -1406,30 +1497,31 @@ export function InspectorPanel({
                     <span
                       style={{
                         fontSize: 9,
-                        fontWeight: 700,
-                        padding: '1px 5px',
+                        fontWeight: 600,
                         borderRadius: 4,
+                        padding: '1px 5px',
+                        border: '1px solid var(--border-card)',
                         background:
                           aiStatus.status === 'error'
-                            ? 'rgba(239, 68, 68, 0.2)'
+                            ? 'var(--fcp-red-dim)'
                             : aiStatus.status === 'ready'
-                            ? 'rgba(68, 181, 109, 0.18)'
-                            : 'rgba(245, 158, 11, 0.2)',
+                            ? 'rgba(48, 209, 88, 0.16)'
+                            : 'var(--bg-secondary)',
                         color:
                           aiStatus.status === 'error'
-                            ? '#fca5a5'
+                            ? 'var(--fcp-red)'
                             : aiStatus.status === 'ready'
-                            ? '#86efac'
-                            : '#fcd34d',
+                            ? 'var(--fcp-green)'
+                            : 'var(--ink-secondary)',
                       }}
                     >
                       {aiStatus.status === 'loading'
-                        ? 'Loading AI…'
+                        ? 'LOADING AI…'
                         : aiStatus.status === 'ready'
                         ? aiStatus.delegate
                         : aiStatus.status === 'error'
-                        ? 'Error'
-                        : 'Local AI'}
+                        ? 'ERROR'
+                        : 'LOCAL AI'}
                     </span>
                   )}
                 </span>
@@ -1461,13 +1553,10 @@ export function InspectorPanel({
                             <button
                               key={modeId}
                               type="button"
-                              className="anim-preset-chip"
+                              className={`anim-preset-chip ${active ? 'active' : ''}`}
                               style={{
                                 justifyContent: 'center',
                                 padding: '4px 4px',
-                                borderColor: active ? '#e64b3c' : undefined,
-                                color: active ? '#f26353' : undefined,
-                                background: active ? 'rgba(230, 75, 60, 0.14)' : undefined,
                               }}
                               onClick={() => patchAi({ mode: modeId })}
                             >
@@ -1501,7 +1590,7 @@ export function InspectorPanel({
                         <div className="prop-row">
                           <span className="prop-label">Backdrop</span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                            {['#0a0a0a', '#ffffff', '#00d26a', '#1d4ed8', '#e64b3c'].map((hex) => (
+                            {['#121214', '#f5f5f7', '#30d158', '#0a84ff', '#ff453a'].map((hex) => (
                               <button
                                 key={hex}
                                 type="button"
@@ -1514,8 +1603,8 @@ export function InspectorPanel({
                                   background: hex,
                                   border:
                                     ai.bgColor.toLowerCase() === hex
-                                      ? '2px solid #f26353'
-                                      : '1px solid rgba(255,255,255,0.22)',
+                                      ? '2px solid var(--fcp-blue-bright)'
+                                      : '1px solid var(--border-card)',
                                   cursor: 'pointer',
                                 }}
                               />
@@ -1602,7 +1691,7 @@ export function InspectorPanel({
                       </div>
 
                       {aiStatus.status === 'error' && aiStatus.error && (
-                        <div style={{ fontSize: 10, color: '#fca5a5', lineHeight: 1.35 }}>
+                        <div style={{ fontSize: 10.5, color: 'var(--fcp-red)', lineHeight: 1.35 }}>
                           {aiStatus.error}
                         </div>
                       )}
@@ -1634,13 +1723,10 @@ export function InspectorPanel({
                         <button
                           key={mId}
                           type="button"
-                          className="anim-preset-chip"
+                          className={`anim-preset-chip ${active ? 'active' : ''}`}
                           style={{
                             justifyContent: 'center',
                             padding: '4px 2px',
-                            borderColor: active ? '#f59e0b' : undefined,
-                            color: active ? '#f59e0b' : undefined,
-                            background: active ? 'rgba(245, 158, 11, 0.12)' : undefined,
                           }}
                           onClick={() => {
                             if (mId === 'polygon' && (!mask.points || mask.points.length < 3)) {
@@ -1904,7 +1990,7 @@ export function InspectorPanel({
         )}
 
         {/* AUDIO INSPECTOR (With Real-Time 3-Band Parametric EQ + Dynamics Compressor!) */}
-        {(selectedClip?.type === 'audio' ||
+        {((selectedClip?.type === 'audio' && activeTab !== 'info') ||
           (selectedClip?.type === 'video' && activeTab === 'audio')) && (() => {
           const aud = selectedClip.audio || {
             volume: 100,
@@ -2075,9 +2161,9 @@ export function InspectorPanel({
                 };
 
                 const nodes: { band: 'low' | 'mid' | 'high'; hz: number; db: number; color: string }[] = [
-                  { band: 'low', hz: 180, db: eq.low, color: '#f26353' },
-                  { band: 'mid', hz: 1200, db: eq.mid, color: '#f59e0b' },
-                  { band: 'high', hz: 6000, db: eq.high, color: '#34d399' },
+                  { band: 'low', hz: 180, db: eq.low, color: '#0a84ff' },
+                  { band: 'mid', hz: 1200, db: eq.mid, color: '#30d158' },
+                  { band: 'high', hz: 6000, db: eq.high, color: '#5ac8fa' },
                 ];
 
                 return (
@@ -2086,34 +2172,34 @@ export function InspectorPanel({
                     style={{
                       width: '100%',
                       height: 76,
-                      background: '#111114',
+                      background: '#141416',
+                      border: '1px solid var(--border-card)',
                       borderRadius: 6,
-                      border: '1px solid var(--border-subtle)',
                       display: 'block',
                       marginBottom: 4,
                     }}
                   >
                     {/* 0 dB center & ±6 dB grid */}
-                    <line x1={0} y1={eqH * 0.5} x2={eqW} y2={eqH * 0.5} stroke="rgba(255,255,255,0.14)" strokeWidth="1" />
-                    <line x1={0} y1={dbToY(6)} x2={eqW} y2={dbToY(6)} stroke="rgba(255,255,255,0.05)" strokeDasharray="2 3" />
-                    <line x1={0} y1={dbToY(-6)} x2={eqW} y2={dbToY(-6)} stroke="rgba(255,255,255,0.05)" strokeDasharray="2 3" />
+                    <line x1={0} y1={eqH * 0.5} x2={eqW} y2={eqH * 0.5} stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
+                    <line x1={0} y1={dbToY(6)} x2={eqW} y2={dbToY(6)} stroke="rgba(255,255,255,0.08)" strokeDasharray="2 3" />
+                    <line x1={0} y1={dbToY(-6)} x2={eqW} y2={dbToY(-6)} stroke="rgba(255,255,255,0.08)" strokeDasharray="2 3" />
                     {[100, 1000, 10000].map((hz) => (
                       <g key={hz}>
-                        <line x1={freqToX(hz)} y1={0} x2={freqToX(hz)} y2={eqH} stroke="rgba(255,255,255,0.05)" />
-                        <text x={freqToX(hz) + 2} y={eqH - 4} fill="rgba(255,255,255,0.32)" fontSize="7.5" fontFamily="var(--font-mono)">
+                        <line x1={freqToX(hz)} y1={0} x2={freqToX(hz)} y2={eqH} stroke="rgba(255,255,255,0.08)" />
+                        <text x={freqToX(hz) + 2} y={eqH - 4} fill="rgba(255,255,255,0.45)" fontSize="7.5" fontFamily="var(--font-mono)">
                           {hz >= 1000 ? `${hz / 1000}k` : `${hz}`}
                         </text>
                       </g>
                     ))}
-                    <path d={fillD} fill="rgba(230, 75, 60, 0.16)" />
-                    <path d={d} fill="none" stroke="#f26353" strokeWidth="1.7" />
+                    <path d={fillD} fill="rgba(10, 132, 255, 0.22)" />
+                    <path d={d} fill="none" stroke="#409cff" strokeWidth="1.7" />
                     {nodes.map((n) => (
                       <circle
                         key={n.band}
                         cx={freqToX(n.hz)}
                         cy={dbToY(n.db)}
                         r={4.2}
-                        fill="#141418"
+                        fill="#141416"
                         stroke={n.color}
                         strokeWidth="1.8"
                         style={{ cursor: 'ns-resize' }}

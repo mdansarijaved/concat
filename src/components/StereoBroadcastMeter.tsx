@@ -6,13 +6,20 @@ import { audioEngine } from '../utils/audioEngine';
 
 interface StereoBroadcastMeterProps {
   isPlaying: boolean;
+  muted?: boolean;
+  onToggleMute?: () => void;
 }
 
 const SEGMENTS = 16;
 
-export function StereoBroadcastMeter({ isPlaying }: StereoBroadcastMeterProps) {
+export function StereoBroadcastMeter({
+  isPlaying,
+  muted: controlledMuted,
+  onToggleMute,
+}: StereoBroadcastMeterProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [muted, setMuted] = useState(false);
+  const [localMuted, setLocalMuted] = useState(false);
+  const muted = controlledMuted ?? localMuted;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -75,14 +82,20 @@ export function StereoBroadcastMeter({ isPlaying }: StereoBroadcastMeterProps) {
           const x = i * (segW + segGap);
           const frac = (i + 1) / SEGMENTS;
           const color =
-            frac > 0.88 ? '#ef4444' : frac > 0.68 ? '#f59e0b' : '#22c55e';
+            frac > 0.88
+              ? '#ff453a'
+              : frac > 0.72
+              ? '#ffd60a'
+              : frac > 0.42
+              ? '#30d158'
+              : '#28a745';
 
           if (i < activeCount) {
             ctx.fillStyle = color;
           } else if (peaks[ch] > 0.04 && i === peakIdx) {
             ctx.fillStyle = color;
           } else {
-            ctx.fillStyle = '#252525';
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
           }
           ctx.fillRect(x, y, segW, barH);
         }
@@ -100,9 +113,13 @@ export function StereoBroadcastMeter({ isPlaying }: StereoBroadcastMeterProps) {
   }, [isPlaying, muted]);
 
   const toggleMute = () => {
-    const next = !muted;
-    setMuted(next);
-    audioEngine.setMasterMuted(next);
+    if (onToggleMute) {
+      onToggleMute();
+    } else {
+      const next = !localMuted;
+      setLocalMuted(next);
+      audioEngine.setMasterMuted(next);
+    }
   };
 
   return (
@@ -119,7 +136,7 @@ export function StereoBroadcastMeter({ isPlaying }: StereoBroadcastMeterProps) {
         }
       }}
     >
-      <span style={{ display: 'inline-flex', color: muted ? '#ef4444' : 'var(--text-muted)' }}>
+      <span style={{ display: 'inline-flex', color: muted ? 'var(--fcp-red)' : 'var(--ink-muted)' }}>
         {muted ? <VolumeX size={11.5} /> : <Volume2 size={11.5} />}
       </span>
       <canvas

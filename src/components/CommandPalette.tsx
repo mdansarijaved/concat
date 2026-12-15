@@ -64,50 +64,31 @@ export function CommandPalette({ actions, onClose }: CommandPaletteProps) {
         style={{ width: 520, maxHeight: '70vh', display: 'flex', flexDirection: 'column' }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            padding: '12px 14px',
-            borderBottom: '1px solid var(--border-panel)',
-          }}
-        >
-          <Search size={15} color="#a0a0a0" />
+        <div className="modal-rail-header" style={{ padding: '0 14px', gap: 10 }}>
+          <Search size={14} color="var(--ink-muted)" style={{ flexShrink: 0 }} />
           <input
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Type a command, effect, resolution, or shortcut…"
+            placeholder="Search commands, effects, resolution, or shortcuts…"
             style={{
               flex: 1,
               background: 'transparent',
               border: 'none',
               outline: 'none',
-              fontSize: 13,
-              color: 'var(--text-primary)',
+              fontSize: 12.5,
+              color: 'var(--ink-primary)',
             }}
           />
-          <span
-            style={{
-              fontSize: 10,
-              color: 'var(--text-muted)',
-              padding: '2px 6px',
-              borderRadius: 4,
-              background: '#222222',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 3,
-            }}
-          >
+          <span className="kbd-chip" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
             <Command size={10} />K
           </span>
         </div>
 
         <div style={{ overflowY: 'auto', padding: 6, maxHeight: 360 }}>
           {filtered.length === 0 ? (
-            <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>
-              No matching studio commands
+            <div style={{ padding: 20, textAlign: 'center', color: 'var(--ink-muted)', fontSize: 12 }}>
+              No matching commands
             </div>
           ) : (
             filtered.map((item, idx) => (
@@ -115,8 +96,10 @@ export function CommandPalette({ actions, onClose }: CommandPaletteProps) {
                 key={item.id}
                 className="dropdown-item"
                 style={{
-                  padding: '8px 10px',
-                  background: idx === activeIdx ? 'rgba(255, 255, 255, 0.08)' : undefined,
+                  padding: '7px 10px',
+                  borderRadius: 6,
+                  background: idx === activeIdx ? 'var(--fcp-blue)' : undefined,
+                  color: idx === activeIdx ? '#ffffff' : undefined,
                 }}
                 onMouseEnter={() => setActiveIdx(idx)}
                 onClick={() => {
@@ -126,21 +109,35 @@ export function CommandPalette({ actions, onClose }: CommandPaletteProps) {
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
                   <span
+                    className="spec-chip"
                     style={{
-                      fontSize: 10,
-                      color: '#b4b4bc',
-                      background: '#232328',
-                      padding: '1px 6px',
-                      borderRadius: 4,
-                      minWidth: 62,
+                      minWidth: 68,
                       textAlign: 'center',
+                      borderColor: idx === activeIdx ? 'rgba(255,255,255,0.28)' : undefined,
+                      background: idx === activeIdx ? 'rgba(255,255,255,0.16)' : undefined,
+                      color: idx === activeIdx ? '#ffffff' : undefined,
                     }}
                   >
                     {item.category}
                   </span>
                   <span>{item.label}</span>
                 </div>
-                {item.shortcut && <span className="dropdown-shortcut">{item.shortcut}</span>}
+                {item.shortcut && (
+                  <kbd
+                    className="kbd-chip"
+                    style={
+                      idx === activeIdx
+                        ? {
+                            background: 'rgba(255,255,255,0.18)',
+                            borderColor: 'rgba(255,255,255,0.32)',
+                            color: '#ffffff',
+                          }
+                        : undefined
+                    }
+                  >
+                    {item.shortcut}
+                  </kbd>
+                )}
               </button>
             ))
           )}

@@ -68,7 +68,7 @@ export function StudioSelect({
         >
           {activeOption?.label ?? value}
         </span>
-        <ChevronDown size={12} color="#8a8a8a" style={{ flexShrink: 0 }} />
+        <ChevronDown size={12} color="var(--ink-muted)" style={{ flexShrink: 0 }} />
       </button>
 
       {open && (
@@ -104,7 +104,7 @@ export function StudioSelect({
               >
                 {opt.label}
               </span>
-              {opt.value === value && <Check size={12} color="#f26353" style={{ flexShrink: 0 }} />}
+              {opt.value === value && <Check size={12} color="currentColor" style={{ flexShrink: 0 }} />}
             </button>
           ))}
         </div>

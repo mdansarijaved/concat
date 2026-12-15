@@ -24,13 +24,13 @@ interface PropMeta {
 }
 
 const PROP_DEFS: Record<AnimatableProp, PropMeta> = {
-  scale: { prop: 'scale', label: 'Scale', min: 10, max: 250, unit: '%', color: '#f26353', step: 1 },
-  opacity: { prop: 'opacity', label: 'Opacity', min: 0, max: 100, unit: '%', color: '#f59e0b', step: 1 },
-  rotation: { prop: 'rotation', label: 'Rotation', min: -180, max: 180, unit: '°', color: '#4ade80', step: 1 },
-  x: { prop: 'x', label: 'Pos X', min: -0.5, max: 0.5, unit: '', color: '#fb7185', step: 0.01 },
-  y: { prop: 'y', label: 'Pos Y', min: -0.5, max: 0.5, unit: '', color: '#f472b6', step: 0.01 },
-  effectIntensity: { prop: 'effectIntensity', label: 'FX Strength', min: 0, max: 100, unit: '%', color: '#f26353', step: 1 },
-  volume: { prop: 'volume', label: 'Volume', min: 0, max: 200, unit: '%', color: '#34d399', step: 1 },
+  scale: { prop: 'scale', label: 'Scale', min: 10, max: 250, unit: '%', color: '#409cff', step: 1 },
+  opacity: { prop: 'opacity', label: 'Opacity', min: 0, max: 100, unit: '%', color: '#e5e5ea', step: 1 },
+  rotation: { prop: 'rotation', label: 'Rotation', min: -180, max: 180, unit: '°', color: '#30d158', step: 1 },
+  x: { prop: 'x', label: 'Position X', min: -0.5, max: 0.5, unit: '', color: '#ff453a', step: 0.01 },
+  y: { prop: 'y', label: 'Position Y', min: -0.5, max: 0.5, unit: '', color: '#ffd60a', step: 0.01 },
+  effectIntensity: { prop: 'effectIntensity', label: 'Effect Amount', min: 0, max: 100, unit: '%', color: '#64d2ff', step: 1 },
+  volume: { prop: 'volume', label: 'Volume', min: 0, max: 200, unit: '%', color: '#30d158', step: 1 },
 };
 
 const EASING_OPTIONS: { id: EasingType; label: string; path: string }[] = [
@@ -298,8 +298,8 @@ export function KeyframeGraphDrawer({
       style={{
         display: 'flex',
         flexDirection: 'column',
-        borderBottom: '1px solid var(--border-panel)',
-        background: '#0e0e10',
+        borderBottom: '1px solid var(--rule-hairline)',
+        background: 'var(--bg-primary)',
         flexShrink: 0,
       }}
     >
@@ -310,41 +310,40 @@ export function KeyframeGraphDrawer({
           alignItems: 'center',
           justifyContent: 'space-between',
           padding: '5px 10px',
-          borderBottom: '1px solid var(--border-subtle)',
-          background: '#141416',
+          borderBottom: '1px solid var(--rule-hairline)',
+          background: 'var(--bg-rail)',
           gap: 10,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
           <span
             style={{
-              fontSize: 11.5,
+              fontSize: 12,
               fontWeight: 600,
-              letterSpacing: '-0.01em',
-              color: '#e6e6ea',
+              color: 'var(--ink-primary)',
             }}
           >
-            Graph Editor
+            Video Animation
           </span>
-          <span style={{ width: 1, height: 11, background: 'var(--border-subtle)' }} />
+          <span style={{ width: 1, height: 11, background: 'var(--rule-hairline)' }} />
           {clip ? (
             <span
               style={{
                 fontSize: 11,
-                fontWeight: 400,
-                color: 'var(--text-secondary)',
+                fontWeight: 500,
+                color: 'var(--ink-secondary)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
               }}
             >
               {clip.name}
-              <span style={{ color: 'var(--text-muted)', marginLeft: 6, fontFamily: 'var(--font-mono)', fontSize: 10 }}>
-                {keyframes.length} {keyframes.length === 1 ? 'key' : 'keys'}
+              <span style={{ color: 'var(--ink-muted)', marginLeft: 6, fontSize: 10.5, fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>
+                ({keyframes.length} {keyframes.length === 1 ? 'key' : 'keys'})
               </span>
             </span>
           ) : (
-            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
               Select a clip to edit animation curves
             </span>
           )}
@@ -353,7 +352,9 @@ export function KeyframeGraphDrawer({
         {/* Easing Curve Presets for Selected Keyframe */}
         {clip && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <span style={{ fontSize: 10.5, color: 'var(--text-muted)', marginRight: 2 }}>Curve</span>
+            <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', marginRight: 2 }}>
+              Easing
+            </span>
             {EASING_OPTIONS.map((opt) => {
               const active = selectedKf?.easing === opt.id;
               return (
@@ -361,19 +362,16 @@ export function KeyframeGraphDrawer({
                   key={opt.id}
                   type="button"
                   disabled={!selectedKf}
-                  className="anim-preset-chip"
+                  className={`anim-preset-chip ${active ? 'active' : ''}`}
                   style={{
                     padding: '2px 7px',
                     fontSize: 10.5,
                     opacity: selectedKf ? 1 : 0.42,
-                    borderColor: active ? '#44444d' : undefined,
-                    color: active ? '#f2f2f5' : undefined,
-                    background: active ? '#26262b' : undefined,
                   }}
                   title={`Set incoming segment easing to ${opt.label}`}
                   onClick={() => selectedKf && setKeyframeEasing(selectedKf.id, opt.id)}
                 >
-                  <svg width="13" height="11" viewBox="0 0 16 14" style={{ flexShrink: 0, color: active ? '#e64b3c' : 'currentColor' }}>
+                  <svg width="13" height="11" viewBox="0 0 16 14" style={{ flexShrink: 0, color: active ? 'var(--fcp-blue-bright)' : 'currentColor' }}>
                     <path d={opt.path} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
                   </svg>
                   <span>{opt.label}</span>
@@ -386,12 +384,12 @@ export function KeyframeGraphDrawer({
             <button
               type="button"
               className="anim-preset-chip"
-              style={{ padding: '2px 7px', fontSize: 10 }}
+              style={{ padding: '2px 8px', fontSize: 10.5 }}
               title="Insert keyframe at current playhead (or double-click curve)"
               onClick={() => addKeyframeAt(localTime)}
             >
-              <Plus size={10} />
-              <span>Add Key</span>
+              <Plus size={10.5} />
+              <span>Add Keyframe</span>
             </button>
 
             <button
@@ -423,14 +421,14 @@ export function KeyframeGraphDrawer({
         <div style={{ display: 'flex', height: 132 }}>
           <div
             style={{
-              width: 144,
-              borderRight: '1px solid var(--border-subtle)',
+              width: 152,
+              borderRight: '1px solid var(--rule-hairline)',
               padding: '6px 6px',
               display: 'flex',
               flexDirection: 'column',
               gap: 3,
               overflowY: 'auto',
-              background: '#111114',
+              background: 'var(--bg-secondary)',
             }}
           >
             {availableProps.map((p) => {
@@ -449,13 +447,12 @@ export function KeyframeGraphDrawer({
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     padding: '5px 8px',
-                    borderRadius: 3,
+                    borderRadius: 5,
                     border: 'none',
-                    borderLeft: isSelected ? '2px solid #e64b3c' : '2px solid transparent',
-                    background: isSelected ? '#212125' : 'transparent',
-                    color: isSelected ? '#f2f2f5' : 'var(--text-secondary)',
+                    background: isSelected ? 'var(--fcp-blue-dim)' : 'transparent',
+                    color: isSelected ? 'var(--ink-primary)' : 'var(--ink-secondary)',
                     fontSize: 11,
-                    fontWeight: isSelected ? 500 : 400,
+                    fontWeight: isSelected ? 600 : 500,
                     cursor: 'pointer',
                     textAlign: 'left',
                   }}
@@ -463,11 +460,11 @@ export function KeyframeGraphDrawer({
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
                     <span
                       style={{
-                        width: 6,
-                        height: 6,
+                        width: 7,
+                        height: 7,
                         borderRadius: '50%',
                         background: p.color,
-                        opacity: count > 0 || isSelected ? 0.95 : 0.35,
+                        opacity: count > 0 || isSelected ? 1 : 0.4,
                       }}
                     />
                     {p.label}
@@ -478,8 +475,9 @@ export function KeyframeGraphDrawer({
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: 2,
-                        fontSize: 9.5,
-                        color: p.color,
+                        fontSize: 10,
+                        color: 'var(--fcp-yellow)',
+                        fontFamily: 'var(--font-mono)',
                         fontVariantNumeric: 'tabular-nums',
                       }}
                     >
@@ -492,7 +490,16 @@ export function KeyframeGraphDrawer({
             })}
           </div>
 
-          <div ref={graphWrapRef} style={{ flex: 1, position: 'relative', overflow: 'hidden', padding: '4px 6px' }}>
+          <div
+            ref={graphWrapRef}
+            style={{
+              flex: 1,
+              position: 'relative',
+              overflow: 'hidden',
+              padding: '4px 6px',
+              background: '#121214',
+            }}
+          >
             <svg
               ref={svgRef}
               viewBox={`0 0 ${W} ${H}`}
@@ -517,14 +524,14 @@ export function KeyframeGraphDrawer({
                       y1={y}
                       x2={W - padR}
                       y2={y}
-                      stroke="rgba(255,255,255,0.06)"
+                      stroke="rgba(255, 255, 255, 0.07)"
                       strokeWidth="1"
                     />
                     {(f === 0 || f === 0.5 || f === 1) && (
                       <text
                         x={padL - 5}
                         y={y + 3}
-                        fill="rgba(255,255,255,0.42)"
+                        fill="rgba(235, 235, 245, 0.52)"
                         fontSize="8.5"
                         textAnchor="end"
                         fontFamily="var(--font-mono), monospace"
@@ -547,13 +554,13 @@ export function KeyframeGraphDrawer({
                       y1={padT}
                       x2={x}
                       y2={H - padB}
-                      stroke="rgba(255,255,255,0.05)"
+                      stroke="rgba(255, 255, 255, 0.06)"
                       strokeWidth="1"
                     />
                     <text
                       x={x}
                       y={H - 4}
-                      fill="rgba(255,255,255,0.38)"
+                      fill="rgba(235, 235, 245, 0.45)"
                       fontSize="8.5"
                       textAnchor="middle"
                       fontFamily="var(--font-mono), monospace"
@@ -580,7 +587,7 @@ export function KeyframeGraphDrawer({
                 y1={padT - 4}
                 x2={playheadX}
                 y2={H - padB}
-                stroke="#f2f2f2"
+                stroke="#f2f2f7"
                 strokeWidth="1.2"
                 strokeDasharray="3 2"
                 vectorEffect="non-scaling-stroke"
@@ -605,9 +612,9 @@ export function KeyframeGraphDrawer({
                     <circle r="10" fill="transparent" />
                     <polygon
                       points="0,-5.5 5.5,0 0,5.5 -5.5,0"
-                      fill={isSel ? '#ffffff' : '#121216'}
-                      stroke={isSel ? '#f26353' : meta.color}
-                      strokeWidth={isSel ? '2' : '1.6'}
+                      fill={isSel ? '#f5c518' : '#1c1c1e'}
+                      stroke={isSel ? '#ffffff' : meta.color}
+                      strokeWidth={isSel ? '1.8' : '1.6'}
                     />
                   </g>
                 );
@@ -620,8 +627,8 @@ export function KeyframeGraphDrawer({
                   position: 'absolute',
                   right: 14,
                   top: 8,
-                  fontSize: 10,
-                  color: 'var(--text-muted)',
+                  fontSize: 10.5,
+                  color: '#8e8e93',
                   pointerEvents: 'none',
                 }}
               >

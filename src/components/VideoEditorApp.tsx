@@ -23,6 +23,8 @@ import { LeftLibraryPanel } from './LeftLibraryPanel';
 import { PreviewPanel } from './PreviewPanel';
 import { InspectorPanel } from './InspectorPanel';
 import { TimelinePanel } from './TimelinePanel';
+import { FcpCenterToolbar, ToolMode } from './FcpCenterToolbar';
+import { EffectsBrowserDrawer, EffectsDrawerTab } from './EffectsBrowserDrawer';
 import { ExportModal } from './ExportModal';
 import { AiTranscribeModal } from './AiTranscribeModal';
 import { ProjectsModal } from './ProjectsModal';
@@ -52,12 +54,43 @@ export function VideoEditorApp() {
   const [safeGuides, setSafeGuides] = useState(false);
   const [masterMuted, setMasterMuted] = useState(false);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [showTimeline, setShowTimeline] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [toolMode, setToolMode] = useState<ToolMode>('select');
+  const [rippleMode, setRippleMode] = useState(false);
+  const [rightDrawerTab, setRightDrawerTab] = useState<EffectsDrawerTab | null>(null);
 
-  const [leftWidth, setLeftWidth] = useState(368);
-  const [rightWidth, setRightWidth] = useState(306);
-  const [timelineHeight, setTimelineHeight] = useState(318);
+  const [leftWidth, setLeftWidth] = useState(292);
+  const [rightWidth, setRightWidth] = useState(284);
+  const [timelineHeight, setTimelineHeight] = useState(298);
   const [draggingSplit, setDraggingSplit] = useState<'h' | 'left' | 'right' | null>(null);
+
+  // Sync dual-theme state with pre-hydration DOM attribute & localStorage
+  useEffect(() => {
+    const domTheme = document.documentElement.getAttribute('data-theme');
+    if (domTheme === 'light' || domTheme === 'dark') {
+      setTheme(domTheme);
+    }
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try {
+        window.localStorage.setItem('concat-theme', next);
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleRightDrawer = useCallback((tab: EffectsDrawerTab) => {
+    setRightDrawerTab((prev) => (prev === tab ? null : tab));
+    setShowTimeline(true);
+  }, []);
 
   const [exportOpen, setExportOpen] = useState(false);
   const [transcribeOpen, setTranscribeOpen] = useState(false);
@@ -459,6 +492,26 @@ export function VideoEditorApp() {
       showToast(`Relinked "${file.name}" and saved to vault`);
     },
     [showToast, store]
+  );
+
+  const handleRemoveMediaItem = useCallback(
+    (mediaId: string) => {
+      const item = mediaMap.get(mediaId);
+      if (!item) return;
+      let usedCount = 0;
+      for (const seq of state.sequences) {
+        for (const clip of seq.clips) {
+          if (clip.mediaId === mediaId) usedCount++;
+        }
+      }
+      store.removeMediaItem(mediaId);
+      showToast(
+        usedCount > 0
+          ? `Removed "${item.name}" and ${usedCount} timeline clip${usedCount > 1 ? 's' : ''} · ⌘Z to undo`
+          : `Removed "${item.name}" · ⌘Z to undo`
+      );
+    },
+    [mediaMap, showToast, state.sequences, store]
   );
 
   // Multi-Project Hub handlers (Open, New Blank, Duplicate, Delete, Export JSON)
@@ -1025,6 +1078,40 @@ export function VideoEditorApp() {
         run: () => setSafeGuides((v) => !v),
       },
       {
+        id: 'toggle-theme',
+        category: 'View',
+        label: theme === 'dark' ? 'Switch to Archival Light Theme' : 'Switch to Void Obsidian Dark Theme',
+        run: handleToggleTheme,
+      },
+      {
+        id: 'toggle-fx-drawer',
+        category: 'View',
+        label: 'Toggle Bottom-Right Effects / LUTs Browser',
+        shortcut: '⌘5',
+        run: () => handleToggleRightDrawer('effects'),
+      },
+      {
+        id: 'tool-select',
+        category: 'Tools',
+        label: 'Select Tool (Pointer)',
+        shortcut: 'A',
+        run: () => setToolMode('select'),
+      },
+      {
+        id: 'tool-blade',
+        category: 'Tools',
+        label: 'Blade Tool (Split Clip on Click)',
+        shortcut: 'B',
+        run: () => setToolMode('blade'),
+      },
+      {
+        id: 'tool-hand',
+        category: 'Tools',
+        label: 'Hand Tool (Pan Timeline)',
+        shortcut: 'H',
+        run: () => setToolMode('hand'),
+      },
+      {
         id: 'save-vault',
         category: 'Project',
         label: 'Save Project to Browser Vault Now',
@@ -1069,6 +1156,8 @@ export function VideoEditorApp() {
       handleCreateNewProject,
       handleInsertFreezeFrame,
       handleTogglePlay,
+      handleToggleRightDrawer,
+      handleToggleTheme,
       handleToggleVoiceRecord,
       isPlaying,
       isRecordingVoice,
@@ -1077,6 +1166,7 @@ export function VideoEditorApp() {
       showToast,
       state.selectedClipIds,
       store,
+      theme,
       totalDuration,
     ]
   );
@@ -1115,6 +1205,21 @@ export function VideoEditorApp() {
       if (e.code === 'Space') {
         e.preventDefault();
         handleTogglePlay();
+      } else if (key === 'a' && !meta) {
+        e.preventDefault();
+        setToolMode('select');
+      } else if (key === 'b' && !meta) {
+        e.preventDefault();
+        setToolMode((m) => (m === 'blade' ? 'select' : 'blade'));
+      } else if (key === 'h' && !meta) {
+        e.preventDefault();
+        setToolMode((m) => (m === 'hand' ? 'select' : 'hand'));
+      } else if (meta && key === '4') {
+        e.preventDefault();
+        setShowInspector((v) => !v);
+      } else if (meta && key === '5') {
+        e.preventDefault();
+        handleToggleRightDrawer('effects');
       } else if (key === 'j' && !meta) {
         e.preventDefault();
         playbackClock.shuttleReverse();
@@ -1224,6 +1329,7 @@ export function VideoEditorApp() {
     handleInsertFreezeFrame,
     handleSeek,
     handleTogglePlay,
+    handleToggleRightDrawer,
     persistCurrentProjectNow,
     showToast,
     state.selectedClipIds,
@@ -1255,7 +1361,7 @@ export function VideoEditorApp() {
     const startX = e.clientX;
     const origW = leftWidth;
     const onMove = (ev: MouseEvent) => {
-      setLeftWidth(clamp(origW + (ev.clientX - startX), 310, 480));
+      setLeftWidth(clamp(origW + (ev.clientX - startX), 228, 480));
     };
     const onUp = () => {
       setDraggingSplit(null);
@@ -1272,7 +1378,7 @@ export function VideoEditorApp() {
     const startX = e.clientX;
     const origW = rightWidth;
     const onMove = (ev: MouseEvent) => {
-      setRightWidth(clamp(origW - (ev.clientX - startX), 274, 420));
+      setRightWidth(clamp(origW - (ev.clientX - startX), 244, 420));
     };
     const onUp = () => {
       setDraggingSplit(null);
@@ -1357,7 +1463,10 @@ export function VideoEditorApp() {
           showToast('Jumped to history snapshot');
         }}
         showLeftPanel={!leftCollapsed}
+        showTimeline={showTimeline}
         showInspector={showInspector}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
         onRenameProject={store.setProjectName}
         onSaveNow={() => {
           void persistCurrentProjectNow(true);
@@ -1395,6 +1504,7 @@ export function VideoEditorApp() {
         onToggleSafeGuides={() => setSafeGuides((v) => !v)}
         onToggleSnapping={() => setSnapping((v) => !v)}
         onToggleLeftPanel={() => setLeftCollapsed((v) => !v)}
+        onToggleTimeline={() => setShowTimeline((v) => !v)}
         onToggleInspector={() => setShowInspector((v) => !v)}
         onZoomIn={() => setZoom((z) => clamp(z * 1.32, 0.18, 160))}
         onZoomOut={() => setZoom((z) => clamp(z * 0.74, 0.18, 160))}
@@ -1423,6 +1533,7 @@ export function VideoEditorApp() {
             showToast(`Added ${media.name} to timeline`);
           }}
           onRelinkMedia={handleTriggerRelinkMedia}
+          onRemoveMedia={handleRemoveMediaItem}
           onAddTextPreset={(presetId) => {
             store.addTextPresetToTimeline(presetId, playbackClock.time);
             showToast('Added caption clip');
@@ -1510,29 +1621,59 @@ export function VideoEditorApp() {
       </div>
 
       {/* Horizontal Split Resizer */}
-      <div
-        className={`split-handle-h ${draggingSplit === 'h' ? 'dragging' : ''}`}
-        onMouseDown={startVerticalResize}
-        title="Drag to resize timeline height"
-      />
+      {showTimeline && (
+        <div
+          className={`split-handle-h ${draggingSplit === 'h' ? 'dragging' : ''}`}
+          onMouseDown={startVerticalResize}
+          title="Drag to resize timeline height"
+        />
+      )}
 
-      {/* Lower Multi-Track Timeline */}
-      <TimelinePanel
-        sequences={state.sequences}
+      {/* Iconic Final Cut Pro Center Command Bridge & LCD Timecode Dashboard */}
+      <FcpCenterToolbar
         activeSequence={activeSequence}
-        mediaMap={mediaMap}
         currentTime={currentTime}
         totalDuration={totalDuration}
-        selectedClipIds={state.selectedClipIds}
-        zoom={zoom}
+        isPlaying={isPlaying}
+        toolMode={toolMode}
+        rippleMode={rippleMode}
         snapping={snapping}
         masterMuted={masterMuted}
         canUndo={canUndo}
         canRedo={canRedo}
-        height={timelineHeight}
+        hasSelection={state.selectedClipIds.length > 0}
         isRecordingVoice={isRecordingVoice}
         showGraphEditor={showGraphEditor}
         showAudioMixer={showAudioMixer}
+        zoom={zoom}
+        rightDrawerTab={rightDrawerTab}
+        onChangeToolMode={setToolMode}
+        onToggleRippleMode={() => setRippleMode((v) => !v)}
+        onAddTrack={(type) => {
+          store.addTrack(type);
+          showToast(`Added ${type} track`);
+        }}
+        onUndo={store.undo}
+        onRedo={store.redo}
+        onSplitAtPlayhead={() => {
+          store.splitAtTime(playbackClock.time);
+          showToast('Split clip at playhead');
+        }}
+        onDeleteSelected={() => {
+          store.deleteClips(state.selectedClipIds, rippleMode);
+          if (rippleMode) showToast('Ripple deleted clip');
+        }}
+        onQuickAddText={() => {
+          store.addTextPresetToTimeline('caption-pill', playbackClock.time);
+          showToast('Added caption at playhead');
+        }}
+        onAutoCaptions={() => {
+          playbackClock.pause();
+          setTranscribeOpen(true);
+        }}
+        onToggleVoiceRecord={handleToggleVoiceRecord}
+        onSeek={handleSeek}
+        onToggleMasterMute={() => setMasterMuted((v) => !v)}
         onToggleGraphEditor={() => {
           setShowGraphEditor((v) => {
             const next = !v;
@@ -1547,60 +1688,7 @@ export function VideoEditorApp() {
             return next;
           });
         }}
-        onSeek={handleSeek}
-        onSelectClips={store.selectClips}
-        onSelectSequence={(seqId) => {
-          playbackClock.pause();
-          seqTimeMapRef.current[activeSequence.id] = playbackClock.time;
-          store.setActiveSequenceId(seqId);
-          const nextTime = seqTimeMapRef.current[seqId] ?? 0;
-          playbackClock.seek(nextTime, true);
-          const targetSeq = state.sequences.find((s) => s.id === seqId);
-          const firstActiveText = targetSeq?.clips.find(
-            (c) => c.type === 'text' && nextTime >= c.startTime && nextTime <= c.startTime + c.duration
-          );
-          if (firstActiveText) store.selectClips([firstActiveText.id]);
-        }}
-        onAddSequence={() => {
-          playbackClock.pause();
-          store.addSequence();
-          playbackClock.seek(0, true);
-        }}
-        onAddTrack={(type) => {
-          store.addTrack(type);
-          showToast(`Added ${type} track`);
-        }}
-        onToggleTrackProp={store.toggleTrackProp}
-        onUpdateTrack={store.updateTrack}
-        onUpdateClip={store.updateClip}
-        onCommitDragHistory={() => store.pushSnapshot(state)}
-        onUndo={store.undo}
-        onRedo={store.redo}
-        onSplitAtTime={(t, id) => {
-          store.splitAtTime(t, id);
-          showToast('Split clip');
-        }}
-        onDeleteClips={(ids, ripple) => {
-          store.deleteClips(ids, ripple);
-          if (ripple) showToast('Ripple deleted clip');
-        }}
-        onDuplicateClips={store.duplicateClips}
-        onDetachAudio={(id) => {
-          store.detachAudio(id);
-          showToast('Detached audio to Audio track');
-        }}
-        onInsertFreezeFrame={(id) => handleInsertFreezeFrame(id)}
         onToggleSnapping={() => setSnapping((v) => !v)}
-        onToggleMasterMute={() => setMasterMuted((v) => !v)}
-        onQuickAddText={() => {
-          store.addTextPresetToTimeline('caption-pill', playbackClock.time);
-          showToast('Added caption at playhead');
-        }}
-        onAutoCaptions={() => {
-          playbackClock.pause();
-          setTranscribeOpen(true);
-        }}
-        onToggleVoiceRecord={handleToggleVoiceRecord}
         onAddMarker={(t) => {
           store.addMarker(t);
           showToast('Marker added');
@@ -1609,8 +1697,102 @@ export function VideoEditorApp() {
         onSetWorkArea={store.setWorkArea}
         onSetZoom={setZoom}
         onFitTimeline={handleFitTimeline}
-        onDropLibraryItem={handleDropLibraryItem}
+        onToggleRightDrawer={handleToggleRightDrawer}
       />
+
+      {/* Lower Workspace: Magnetic Multi-Track Timeline + Collapsible FCP Effects/LUTs/Transitions Drawer */}
+      {showTimeline && (
+        <div className="workspace-lower" style={{ height: timelineHeight }}>
+          <TimelinePanel
+            sequences={state.sequences}
+            activeSequence={activeSequence}
+            mediaMap={mediaMap}
+            currentTime={currentTime}
+            selectedClipIds={state.selectedClipIds}
+            zoom={zoom}
+            snapping={snapping}
+            masterMuted={masterMuted}
+            toolMode={toolMode}
+            showGraphEditor={showGraphEditor}
+            showAudioMixer={showAudioMixer}
+            onToggleGraphEditor={() => {
+              setShowGraphEditor((v) => {
+                const next = !v;
+                if (next) setShowAudioMixer(false);
+                return next;
+              });
+            }}
+            onToggleAudioMixer={() => {
+              setShowAudioMixer((v) => {
+                const next = !v;
+                if (next) setShowGraphEditor(false);
+                return next;
+              });
+            }}
+            onSeek={handleSeek}
+            onSelectClips={store.selectClips}
+            onSelectSequence={(seqId) => {
+              playbackClock.pause();
+              seqTimeMapRef.current[activeSequence.id] = playbackClock.time;
+              store.setActiveSequenceId(seqId);
+              const nextTime = seqTimeMapRef.current[seqId] ?? 0;
+              playbackClock.seek(nextTime, true);
+              const targetSeq = state.sequences.find((s) => s.id === seqId);
+              const firstActiveText = targetSeq?.clips.find(
+                (c) => c.type === 'text' && nextTime >= c.startTime && nextTime <= c.startTime + c.duration
+              );
+              if (firstActiveText) store.selectClips([firstActiveText.id]);
+            }}
+            onAddSequence={() => {
+              playbackClock.pause();
+              store.addSequence();
+              playbackClock.seek(0, true);
+            }}
+            onToggleTrackProp={store.toggleTrackProp}
+            onUpdateTrack={store.updateTrack}
+            onUpdateClip={store.updateClip}
+            onMoveClipToNewTrack={(clipId, startTime, position, recordHistory) => {
+              store.moveClipToNewTrack(clipId, startTime, position, recordHistory);
+              showToast(`Created new track ${position}`);
+            }}
+            onCommitDragHistory={() => store.pushSnapshot(state)}
+            onSplitAtTime={(t, id) => {
+              store.splitAtTime(t, id);
+              showToast('Split clip');
+            }}
+            onDeleteClips={(ids, ripple) => {
+              store.deleteClips(ids, ripple);
+              if (ripple) showToast('Ripple deleted clip');
+            }}
+            onDuplicateClips={store.duplicateClips}
+            onDetachAudio={(id) => {
+              store.detachAudio(id);
+              showToast('Detached audio to Audio track');
+            }}
+            onInsertFreezeFrame={(id) => handleInsertFreezeFrame(id)}
+            onToggleMasterMute={() => setMasterMuted((v) => !v)}
+            onSetWorkArea={store.setWorkArea}
+            onSetZoom={setZoom}
+            onDropLibraryItem={handleDropLibraryItem}
+          />
+
+          {rightDrawerTab && (
+            <EffectsBrowserDrawer
+              activeTab={rightDrawerTab}
+              onChangeTab={setRightDrawerTab}
+              onClose={() => setRightDrawerTab(null)}
+              width={rightWidth}
+              activePreviewThumbUrl={activePreviewThumbUrl}
+              onAddEffectPreset={(presetId) => {
+                store.addEffectPresetToTimeline(presetId, playbackClock.time);
+                showToast('Added WebGPU look layer');
+              }}
+              onHoverEffectPreset={setHoverEffectPreset}
+              onApplyTransition={handleApplyTransition}
+            />
+          )}
+        </div>
+      )}
 
       {transcribeOpen && (
         <AiTranscribeModal

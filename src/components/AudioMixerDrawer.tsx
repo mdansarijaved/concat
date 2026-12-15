@@ -68,7 +68,8 @@ export function AudioMixerDrawer({
         smoothTrackRef.current.set(trk.id, val);
         const pct = Math.round(clamp(val, 0, 1) * 100);
         el.style.width = `${pct}%`;
-        el.style.background = val > 0.85 ? '#ef4444' : val > 0.65 ? '#f59e0b' : '#22c55e';
+        el.style.background =
+          val > 0.88 ? '#ff453a' : val > 0.72 ? '#ffd60a' : val > 0.42 ? '#30d158' : '#28a745';
       }
 
       const m = muted ? { left: 0, right: 0, peakDb: -Infinity } : audioEngine.getMeterLevels();
@@ -79,12 +80,20 @@ export function AudioMixerDrawer({
       if (masterBarLRef.current) {
         masterBarLRef.current.style.width = `${Math.round(clamp(sm.l, 0, 1) * 100)}%`;
         masterBarLRef.current.style.background =
-          sm.l > 0.88 ? '#ef4444' : sm.l > 0.68 ? 'linear-gradient(90deg, #22c55e, #f59e0b)' : '#22c55e';
+          sm.l > 0.88
+            ? '#ff453a'
+            : sm.l > 0.72
+            ? 'linear-gradient(90deg, #30d158, #ffd60a)'
+            : '#30d158';
       }
       if (masterBarRRef.current) {
         masterBarRRef.current.style.width = `${Math.round(clamp(sm.r, 0, 1) * 100)}%`;
         masterBarRRef.current.style.background =
-          sm.r > 0.88 ? '#ef4444' : sm.r > 0.68 ? 'linear-gradient(90deg, #22c55e, #f59e0b)' : '#22c55e';
+          sm.r > 0.88
+            ? '#ff453a'
+            : sm.r > 0.72
+            ? 'linear-gradient(90deg, #30d158, #ffd60a)'
+            : '#30d158';
       }
       if (masterPeakRef.current) {
         masterPeakRef.current.textContent = `Peak ${
@@ -109,36 +118,35 @@ export function AudioMixerDrawer({
       style={{
         display: 'flex',
         flexDirection: 'column',
-        borderBottom: '1px solid var(--border-panel)',
-        background: '#0d0d10',
+        borderBottom: '1px solid var(--rule-hairline)',
+        background: 'var(--bg-primary)',
         flexShrink: 0,
       }}
     >
-      {/* Fairlight / Premiere Mixer Header */}
+      {/* Mixer Console Header */}
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           padding: '5px 10px',
-          borderBottom: '1px solid var(--border-subtle)',
-          background: '#141416',
+          borderBottom: '1px solid var(--rule-hairline)',
+          background: 'var(--bg-rail)',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span
             style={{
-              fontSize: 11.5,
+              fontSize: 12,
               fontWeight: 600,
-              letterSpacing: '-0.01em',
-              color: '#e6e6ea',
+              color: 'var(--ink-primary)',
             }}
           >
-            Audio Track Mixer
+            Audio Mixer
           </span>
-          <span style={{ width: 1, height: 11, background: 'var(--border-subtle)' }} />
-          <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-            {mixerTracks.length} {mixerTracks.length === 1 ? 'bus' : 'buses'} · Stereo Master
+          <span style={{ width: 1, height: 11, background: 'var(--rule-hairline)' }} />
+          <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+            {mixerTracks.length} {mixerTracks.length === 1 ? 'Bus' : 'Buses'} · Stereo Master
           </span>
         </div>
 
@@ -171,10 +179,10 @@ export function AudioMixerDrawer({
             <div
               key={track.id}
               style={{
-                width: 112,
+                width: 120,
                 flexShrink: 0,
-                background: '#141418',
-                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border-card)',
                 borderRadius: 6,
                 padding: '7px 8px',
                 display: 'flex',
@@ -184,25 +192,14 @@ export function AudioMixerDrawer({
             >
               {/* Track Label & Badge */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                <span
-                  style={{
-                    fontSize: 9.5,
-                    fontWeight: 600,
-                    fontFamily: 'var(--font-mono)',
-                    padding: '1px 5px',
-                    borderRadius: 3,
-                    background: '#222227',
-                    borderLeft: track.type === 'audio' ? '2px solid #2b8c6a' : '2px solid #3d77a8',
-                    color: '#d4d4dc',
-                  }}
-                >
+                <span className={`track-role-badge role-${track.type}`}>
                   {track.type === 'audio' ? `A${idx + 1}` : `V${idx + 1}`}
                 </span>
                 <span
                   style={{
                     fontSize: 10.5,
-                    fontWeight: 500,
-                    color: 'var(--text-primary)',
+                    fontWeight: 600,
+                    color: 'var(--ink-primary)',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -222,9 +219,9 @@ export function AudioMixerDrawer({
                   style={{
                     height: 20,
                     borderRadius: 4,
-                    border: track.solo ? '1px solid #f59e0b' : '1px solid rgba(255,255,255,0.1)',
-                    background: track.solo ? 'rgba(245, 158, 11, 0.22)' : '#1c1c21',
-                    color: track.solo ? '#fbbf24' : 'var(--text-muted)',
+                    border: track.solo ? '1px solid var(--fcp-yellow)' : '1px solid var(--border-card)',
+                    background: track.solo ? 'var(--fcp-yellow)' : 'var(--bg-primary)',
+                    color: track.solo ? '#121213' : 'var(--ink-muted)',
                     fontSize: 10,
                     fontWeight: 700,
                     cursor: 'pointer',
@@ -239,9 +236,9 @@ export function AudioMixerDrawer({
                   style={{
                     height: 20,
                     borderRadius: 4,
-                    border: track.muted ? '1px solid #ef4444' : '1px solid rgba(255,255,255,0.1)',
-                    background: track.muted ? 'rgba(239, 68, 68, 0.22)' : '#1c1c21',
-                    color: track.muted ? '#f87171' : 'var(--text-muted)',
+                    border: track.muted ? '1px solid var(--fcp-red)' : '1px solid var(--border-card)',
+                    background: track.muted ? 'var(--fcp-red)' : 'var(--bg-primary)',
+                    color: track.muted ? '#ffffff' : 'var(--ink-muted)',
                     fontSize: 10,
                     fontWeight: 700,
                     cursor: 'pointer',
@@ -253,9 +250,9 @@ export function AudioMixerDrawer({
 
               {/* Stereo Pan Slider */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9.5, color: 'var(--text-muted)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: 'var(--ink-muted)' }}>
                   <span>Pan</span>
-                  <span style={{ fontFamily: 'var(--font-mono)', color: Math.abs(pan) > 0.03 ? '#f26353' : 'var(--text-secondary)' }}>
+                  <span style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: Math.abs(pan) > 0.03 ? 'var(--fcp-blue-bright)' : 'var(--ink-secondary)' }}>
                     {formatPan(pan)}
                   </span>
                 </div>
@@ -273,9 +270,9 @@ export function AudioMixerDrawer({
 
               {/* Track dB Gain Fader + Zero-Rerender Live Track Meter */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9.5, color: 'var(--text-muted)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: 'var(--ink-muted)' }}>
                   <span>Gain</span>
-                  <span style={{ fontFamily: 'var(--font-mono)', color: gainDb > 0 ? '#f59e0b' : 'var(--text-primary)' }}>
+                  <span style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: gainDb > 0 ? 'var(--fcp-red)' : 'var(--ink-primary)' }}>
                     {formatDb(gainDb)} dB
                   </span>
                 </div>
@@ -290,13 +287,13 @@ export function AudioMixerDrawer({
                   onDoubleClick={() => onUpdateTrack(track.id, { gainDb: 0 }, true)}
                   onChange={(e) => onUpdateTrack(track.id, { gainDb: Number(e.target.value) }, false)}
                 />
-                <div style={{ height: 4, borderRadius: 2, background: '#09090b', overflow: 'hidden' }}>
+                <div style={{ height: 4, borderRadius: 2, background: 'var(--bg-primary)', border: '1px solid var(--rule-soft)', overflow: 'hidden' }}>
                   <div
                     ref={(el) => {
                       if (el) trackBarRefs.current.set(track.id, el);
                       else trackBarRefs.current.delete(track.id);
                     }}
-                    style={{ width: '0%', height: '100%', background: '#22c55e' }}
+                    style={{ width: '0%', height: '100%', background: '#30d158' }}
                   />
                 </div>
               </div>
@@ -308,11 +305,11 @@ export function AudioMixerDrawer({
         <div
           style={{
             marginLeft: 'auto',
-            width: 138,
+            width: 150,
             flexShrink: 0,
-            background: '#17171b',
-            border: '1px solid var(--border-subtle)',
-            borderTop: '2px solid #e64b3c',
+            background: 'var(--bg-secondary)',
+            border: '1px solid var(--border-card)',
+            borderTop: '2px solid var(--fcp-blue)',
             borderRadius: 6,
             padding: '6px 9px 7px',
             display: 'flex',
@@ -321,13 +318,13 @@ export function AudioMixerDrawer({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '-0.01em', color: '#e6e6ea' }}>
+            <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-primary)' }}>
               Master Bus
             </span>
             <button
               type="button"
               className="icon-btn"
-              style={{ width: 20, height: 20, color: masterMuted ? '#f87171' : '#34d399' }}
+              style={{ width: 20, height: 20, color: masterMuted ? 'var(--fcp-red)' : 'var(--ink-secondary)' }}
               title={masterMuted ? 'Unmute Master Bus' : 'Mute Master Bus'}
               onClick={onToggleMasterMute}
             >
@@ -335,9 +332,9 @@ export function AudioMixerDrawer({
             </button>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, fontFamily: 'var(--font-mono)' }}>
-            <span style={{ color: 'var(--text-muted)' }}>Output</span>
-            <span style={{ color: masterDb > 0 ? '#f59e0b' : 'var(--text-primary)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10 }}>
+            <span style={{ color: 'var(--ink-muted)' }}>Out</span>
+            <span style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: masterDb > 0 ? 'var(--fcp-red)' : 'var(--ink-primary)' }}>
               {formatDb(masterDb)} dB
             </span>
           </div>
@@ -357,20 +354,20 @@ export function AudioMixerDrawer({
           {/* Stereo L/R Master PPM Bars (Zero React Rerenders!) */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 2 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-              <span style={{ fontSize: 8.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', width: 8 }}>L</span>
-              <div style={{ flex: 1, height: 5, borderRadius: 2, background: '#09090b', overflow: 'hidden' }}>
-                <div ref={masterBarLRef} style={{ width: '0%', height: '100%', background: '#22c55e' }} />
+              <span style={{ fontSize: 9, fontFamily: 'var(--font-mono)', color: 'var(--ink-muted)', width: 8 }}>L</span>
+              <div style={{ flex: 1, height: 5, borderRadius: 2.5, background: 'var(--bg-primary)', border: '1px solid var(--rule-soft)', overflow: 'hidden' }}>
+                <div ref={masterBarLRef} style={{ width: '0%', height: '100%', background: '#30d158' }} />
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-              <span style={{ fontSize: 8.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', width: 8 }}>R</span>
-              <div style={{ flex: 1, height: 5, borderRadius: 2, background: '#09090b', overflow: 'hidden' }}>
-                <div ref={masterBarRRef} style={{ width: '0%', height: '100%', background: '#22c55e' }} />
+              <span style={{ fontSize: 9, fontFamily: 'var(--font-mono)', color: 'var(--ink-muted)', width: 8 }}>R</span>
+              <div style={{ flex: 1, height: 5, borderRadius: 2.5, background: 'var(--bg-primary)', border: '1px solid var(--rule-soft)', overflow: 'hidden' }}>
+                <div ref={masterBarRRef} style={{ width: '0%', height: '100%', background: '#30d158' }} />
               </div>
             </div>
             <div
               ref={masterPeakRef}
-              style={{ fontSize: 9, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', textAlign: 'right' }}
+              style={{ fontSize: 9, fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: 'var(--ink-muted)', textAlign: 'right' }}
             >
               Peak -∞ dBFS
             </div>

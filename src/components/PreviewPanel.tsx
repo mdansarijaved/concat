@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Camera,
   ChevronDown,
-  Cpu,
   Download,
   Frame,
   Image as ImageIcon,
@@ -28,7 +27,6 @@ import {
 } from '../data/resolutionPresets';
 import {
   EffectPresetId,
-  EngineStats,
   MediaItem,
   Sequence,
   TimelineClip,
@@ -36,14 +34,12 @@ import {
 import { createEffectFromPreset, EFFECT_PRESETS } from '../data/initialProject';
 import { evaluateClipTransform, upsertOrRemoveKeyframe } from '../engine/keyframes';
 import { playbackClock } from '../engine/playbackClock';
-import { StereoBroadcastMeter } from './StereoBroadcastMeter';
 import { HybridCompositor } from '../engine/webgpuCompositor';
 import { aiSegmentationEngine } from '../engine/aiSegmentation';
 import { aggregateEffectsAtTime, applyGradeToPixelBuffer } from '../engine/gradeUtils';
 import { renderCompositeFrame as renderCanvas2DFrame } from '../utils/compositor';
-import { audioEngine } from '../utils/audioEngine';
 import { mediaCache } from '../utils/mediaLoader';
-import { clamp, formatTimecode, parseTimecode } from '../utils/timecode';
+import { clamp, formatTimecode } from '../utils/timecode';
 
 interface PreviewPanelProps {
   sequence: Sequence;
@@ -101,18 +97,13 @@ export function PreviewPanel({
   const compositorRef = useRef<HybridCompositor | null>(null);
 
   // Direct DOM refs for zero-React-rerender 60fps updates
-  const timeInputRef = useRef<HTMLInputElement>(null);
-  const vuLeftRef = useRef<HTMLDivElement>(null);
-  const vuRightRef = useRef<HTMLDivElement>(null);
   const overlayBoxRef = useRef<HTMLDivElement>(null);
   const overlayBadgeRef = useRef<HTMLDivElement>(null);
   const videoBoxRef = useRef<HTMLDivElement>(null);
   const videoBadgeRef = useRef<HTMLDivElement>(null);
-  const lastTcStrRef = useRef('');
 
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
   const [quality, setQuality] = useState<QualityMode>('Half');
-  const [preferWebGPU, setPreferWebGPU] = useState(true);
   const [compositorEpoch, setCompositorEpoch] = useState(0);
   const [splitCompare, setSplitCompare] = useState(false);
   const [splitPosition, setSplitPosition] = useState(0.5);
@@ -123,25 +114,13 @@ export function PreviewPanel({
   const [stillFlash, setStillFlash] = useState(false);
   const [maskHudText, setMaskHudText] = useState<string | null>(null);
   const [showTransformGizmo, setShowTransformGizmo] = useState(true);
-  const [openMenu, setOpenMenu] = useState<'res' | 'guides' | 'aspect' | 'quality' | 'gpu' | 'stills' | null>(
+  const [openMenu, setOpenMenu] = useState<'res' | 'guides' | 'aspect' | 'quality' | 'stills' | null>(
     null
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mediaRevision, setMediaRevision] = useState(0);
-  const [isEditingTime, setIsEditingTime] = useState(false);
-  const [timeDraft, setTimeDraft] = useState(() => formatTimecode(currentTime, sequence.fps));
   const [inlineEditingText, setInlineEditingText] = useState(false);
   const [snapGuide, setSnapGuide] = useState<{ v: boolean; h: boolean }>({ v: false, h: false });
-
-  const [engineStats, setEngineStats] = useState<EngineStats>({
-    backend: 'webgpu',
-    adapterName: 'Initializing GPU…',
-    fps: 60,
-    frameTimeMs: 0.8,
-    gpuWidth: 1920,
-    gpuHeight: 1080,
-    droppedFrames: 0,
-  });
 
   const effectiveSequence = useMemo<Sequence>(() => {
     if (!hoverEffectPreset) return sequence;
@@ -174,7 +153,6 @@ export function PreviewPanel({
   const splitPositionRef = useRef(splitPosition);
   const qualityRef = useRef(quality);
   const selectedClipRef = useRef(selectedClip);
-  const isEditingTimeRef = useRef(isEditingTime);
   seqRef.current = effectiveSequence;
   mediaMapRef.current = mediaMap;
   safeGuidesRef.current = safeGuides;
@@ -182,7 +160,7 @@ export function PreviewPanel({
   splitPositionRef.current = splitPosition;
   qualityRef.current = quality;
   selectedClipRef.current = selectedClip;
-  isEditingTimeRef.current = isEditingTime;
+  void currentTime;
 
   // Compute fitted display rectangle
   const displayBox = useMemo(() => {
@@ -303,24 +281,7 @@ export function PreviewPanel({
         splitPosition: splitPositionRef.current,
       });
       playbackClock.recordRenderCost(costMs);
-
-      // Direct DOM updates (zero React re-renders!)
-      if (!isEditingTimeRef.current && timeInputRef.current) {
-        const nextTc = formatTimecode(t, seq.fps);
-        if (lastTcStrRef.current !== nextTc) {
-          lastTcStrRef.current = nextTc;
-          timeInputRef.current.value = nextTc;
-        }
-      }
-
       syncOverlayDom(t);
-
-      // Update live Stereo VU Audio Meter bars
-      if (vuLeftRef.current && vuRightRef.current) {
-        const levels = playing ? audioEngine.getMeterLevels() : { left: 0, right: 0 };
-        vuLeftRef.current.style.height = `${Math.round(levels.left * 100)}%`;
-        vuRightRef.current.style.height = `${Math.round(levels.right * 100)}%`;
-      }
     },
     [getRenderResolution, syncOverlayDom]
   );
@@ -342,63 +303,39 @@ export function PreviewPanel({
     compositorRef.current = comp;
 
     comp
-      .init(preferWebGPU, () => {
+      .init(true, () => {
         if (!cancelled) {
           setCompositorEpoch((e) => e + 1);
         }
       })
-      .then(({ backend, adapterName }) => {
-      if (cancelled) {
-        comp.dispose();
-        return;
-      }
-      const { w, h } = getRenderResolution(qualityRef.current, displayBoxRef.current, seqRef.current);
-      setEngineStats((prev) => ({
-        ...prev,
-        backend,
-        adapterName,
-        gpuWidth: w,
-        gpuHeight: h,
-      }));
-      renderNow(playbackClock.time, playbackClock.isPlaying);
-    });
+      .then(() => {
+        if (cancelled) {
+          comp.dispose();
+          return;
+        }
+        renderNow(playbackClock.time, playbackClock.isPlaying);
+      });
 
     return () => {
       cancelled = true;
       comp.dispose();
       compositorRef.current = null;
     };
-  }, [preferWebGPU, compositorEpoch, getRenderResolution, renderNow]);
+  }, [compositorEpoch, renderNow]);
 
   // Subscribe directly to the 60fps playback clock
   useEffect(() => {
     const unsubFrame = playbackClock.subscribeFrame((t, playing) => {
       renderNow(t, playing);
     });
-    const unsubStats = playbackClock.subscribeStats((fps, frameTimeMs, droppedFrames) => {
-      const { w, h } = getRenderResolution(qualityRef.current, displayBoxRef.current, seqRef.current);
-      setEngineStats((prev) => ({
-        ...prev,
-        fps,
-        frameTimeMs,
-        droppedFrames,
-        gpuWidth: w,
-        gpuHeight: h,
-      }));
-    });
     return () => {
       unsubFrame();
-      unsubStats();
     };
-  }, [getRenderResolution, renderNow]);
+  }, [renderNow]);
 
   // Re-render GPU frame ONLY when visual pixels or render target actually change
   useEffect(() => {
     renderNow(playbackClock.time, playbackClock.isPlaying);
-    const { w, h } = getRenderResolution(quality, displayBox, sequence);
-    setEngineStats((prev) =>
-      prev.gpuWidth === w && prev.gpuHeight === h ? prev : { ...prev, gpuWidth: w, gpuHeight: h }
-    );
   }, [
     effectiveSequence,
     mediaMap,
@@ -899,106 +836,10 @@ export function PreviewPanel({
 
   return (
     <section className="studio-panel preview-panel" ref={panelRef}>
-      {/* Top Preview Header */}
+      {/* Top FCP Viewer Header */}
       <div className="preview-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span className="preview-label">Preview</span>
-
-          {/* Subtle Hardware GPU Telemetry Pill */}
-          <div style={{ position: 'relative' }}>
-            <button
-              className="gpu-pill-btn"
-              onClick={() => setOpenMenu(openMenu === 'gpu' ? null : 'gpu')}
-              title="GPU Compositor & 4K60 Telemetry"
-            >
-              <span
-                className="gpu-dot"
-                style={{
-                  background:
-                    engineStats.backend === 'webgpu'
-                      ? '#4ade80'
-                      : engineStats.backend === 'webgl2'
-                      ? '#f26353'
-                      : '#f59e0b',
-                }}
-              />
-              <span>
-                {engineStats.backend === 'webgpu'
-                  ? 'WebGPU'
-                  : engineStats.backend === 'webgl2'
-                  ? 'WebGL2 GPU'
-                  : 'Canvas2D'}
-              </span>
-              {isPlaying && (
-                <span style={{ color: 'var(--text-muted)', marginLeft: 2 }}>
-                  {engineStats.fps}fps
-                </span>
-              )}
-            </button>
-
-            {openMenu === 'gpu' && (
-              <div className="dropdown-menu" style={{ minWidth: 292, padding: 10, gap: 7 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 11.5 }}>
-                  <Cpu size={13} color="#f26353" />
-                  <span>4K 60fps Hardware Render Engine</span>
-                </div>
-                <div className="gpu-stat-row">
-                  <span>Backend</span>
-                  <span
-                    style={{
-                      color:
-                        engineStats.backend === 'webgpu'
-                          ? '#4ade80'
-                          : engineStats.backend === 'webgl2'
-                          ? '#f26353'
-                          : '#fbbf24',
-                    }}
-                  >
-                    {engineStats.backend === 'webgpu'
-                      ? 'WebGPU WGSL'
-                      : engineStats.backend === 'webgl2'
-                      ? 'WebGL2 GLSL 300 es'
-                      : 'Canvas 2D Fallback'}
-                  </span>
-                </div>
-                <div className="gpu-stat-row">
-                  <span>Adapter</span>
-                  <span style={{ maxWidth: 185, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'right' }}>
-                    {engineStats.adapterName}
-                  </span>
-                </div>
-                <div className="gpu-stat-row">
-                  <span>Surface Buffer</span>
-                  <span>
-                    {engineStats.gpuWidth} × {engineStats.gpuHeight}
-                  </span>
-                </div>
-                <div className="gpu-stat-row">
-                  <span>Frame Pacing</span>
-                  <span>
-                    {engineStats.fps} fps · {engineStats.frameTimeMs} ms
-                  </span>
-                </div>
-                <div className="gpu-stat-row">
-                  <span>Dropped Frames</span>
-                  <span>{engineStats.droppedFrames}</span>
-                </div>
-                <div className="dropdown-divider" />
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    setPreferWebGPU((v) => !v);
-                    setOpenMenu(null);
-                  }}
-                >
-                  <span>Hardware GPU Shaders</span>
-                  <span style={{ color: preferWebGPU ? '#f26353' : 'var(--text-muted)', fontSize: 10 }}>
-                    {preferWebGPU ? 'ON' : 'OFF'}
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <span className="preview-label">Viewer</span>
         </div>
 
         {/* Center Resolution & FPS Dropdown */}
@@ -1008,7 +849,7 @@ export function PreviewPanel({
             onClick={() => setOpenMenu(openMenu === 'res' ? null : 'res')}
             title="Change sequence resolution & frame rate"
           >
-            {sequence.width} × {sequence.height} · {sequence.fps} fps
+            {sequence.width}×{sequence.height} · {sequence.fps}fps
           </button>
           {openMenu === 'res' && (
             <div
@@ -1021,17 +862,17 @@ export function PreviewPanel({
                 overflowY: 'auto',
               }}
             >
-              <div style={{ padding: '4px 8px 6px', borderBottom: '1px solid var(--border-subtle)' }}>
-                <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                  Frame Rate
+              <div style={{ padding: '4px 8px 6px', borderBottom: '1px solid var(--rule-hairline)' }}>
+                <div style={{ fontSize: 9.5, fontWeight: 700, color: 'var(--ink-muted)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.1em' }}>
+                  FRAME RATE
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                   {STUDIO_FPS_OPTIONS.map((opt) => (
                     <button
                       key={opt.fps}
                       type="button"
-                      className={`timeline-tab ${sequence.fps === opt.fps ? 'active' : ''}`}
-                      style={{ fontSize: 10.5, padding: '2px 7px', height: 22 }}
+                      className={`anim-preset-chip ${sequence.fps === opt.fps ? 'active' : ''}`}
+                      style={{ fontSize: 10, padding: '2px 7px', height: 22 }}
                       onClick={() => {
                         onSetSequenceFormat(sequence.width, sequence.height, opt.fps);
                         setOpenMenu(null);
@@ -1047,11 +888,11 @@ export function PreviewPanel({
                   <div
                     style={{
                       padding: '6px 10px 2px',
-                      fontSize: 10,
-                      fontWeight: 600,
-                      color: 'var(--text-muted)',
+                      fontSize: 9.5,
+                      fontWeight: 700,
+                      color: 'var(--ink-muted)',
                       textTransform: 'uppercase',
-                      letterSpacing: '0.04em',
+                      letterSpacing: '0.1em',
                     }}
                   >
                     {cat}
@@ -1062,14 +903,14 @@ export function PreviewPanel({
                       <button
                         key={preset.id}
                         className="dropdown-item"
-                        style={isActive ? { color: '#f26353', fontWeight: 600 } : undefined}
+                        style={isActive ? { color: 'var(--fcp-blue-bright)', fontWeight: 600 } : undefined}
                         onClick={() => {
                           onSetSequenceFormat(preset.width, preset.height, sequence.fps);
                           setOpenMenu(null);
                         }}
                       >
                         <span>{preset.name}</span>
-                        <span style={{ fontSize: 10.5, opacity: 0.72, fontVariantNumeric: 'tabular-nums' }}>
+                        <span style={{ fontSize: 10, opacity: 0.72, fontVariantNumeric: 'tabular-nums' }}>
                           {preset.width}×{preset.height} · {preset.aspect}
                         </span>
                       </button>
@@ -1081,62 +922,32 @@ export function PreviewPanel({
           )}
         </div>
 
-        {/* Right On-Canvas Transform + A|B Grade Compare + Guides Toggle */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <button
-            className="gpu-pill-btn"
-            style={{
-              padding: '0 6px',
-              color: showTransformGizmo ? '#f26353' : undefined,
-              borderColor: showTransformGizmo ? '#3c3c44' : undefined,
-              background: showTransformGizmo ? '#25252a' : undefined,
-            }}
-            title="Toggle On-Canvas Video Transform Handles"
-            onClick={() => setShowTransformGizmo((v) => !v)}
-          >
-            <Move size={11} />
-          </button>
-
-          <button
-            className="gpu-pill-btn"
-            style={{ padding: '0 6px' }}
-            title="Grab Still Frame (DaVinci Gallery Still & PNG Snapshot)"
-            onClick={handleGrabStill}
-          >
-            <Camera size={11.5} />
-          </button>
-
+        {/* Right: Still Gallery Counter + FCP VIEW Menu */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
           {stillGallery.length > 0 && (
             <div style={{ position: 'relative' }}>
               <button
-                className="gpu-pill-btn"
-                style={{
-                  padding: '0 6px',
-                  gap: 4,
-                  color: activeRefStill ? '#f26353' : undefined,
-                  borderColor: activeRefStill ? '#3c3c44' : undefined,
-                  background: activeRefStill ? '#25252a' : undefined,
-                }}
+                className={`compact-select-btn ${activeRefStill ? 'active' : ''}`}
                 title="Still Gallery (Shot-Match Split Wipe & PNG Export)"
                 onClick={() => setOpenMenu(openMenu === 'stills' ? null : 'stills')}
               >
                 <ImageIcon size={11} />
-                <span>{stillGallery.length}</span>
+                <span>Stills ({stillGallery.length})</span>
               </button>
               {openMenu === 'stills' && (
                 <div
                   className="dropdown-menu align-right"
-                  style={{ width: 254, maxHeight: 330, padding: 6, display: 'flex', flexDirection: 'column', gap: 6 }}
+                  style={{ width: 262, maxHeight: 330, padding: 6, display: 'flex', flexDirection: 'column', gap: 6 }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 4px' }}>
-                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-primary)' }}>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-primary)' }}>
                       Gallery Stills
                     </span>
                     {activeRefStill && (
                       <button
                         type="button"
                         className="anim-preset-chip"
-                        style={{ padding: '1px 6px', fontSize: 9.5 }}
+                        style={{ padding: '1px 6px', fontSize: 10 }}
                         onClick={() => setActiveRefStillId(null)}
                       >
                         Exit Wipe
@@ -1155,8 +966,8 @@ export function PreviewPanel({
                             gap: 8,
                             padding: 5,
                             borderRadius: 6,
-                            border: isWiping ? '1px solid #e64b3c' : '1px solid var(--border-subtle)',
-                            background: isWiping ? 'rgba(230, 75, 60, 0.1)' : '#141416',
+                            border: isWiping ? '1px solid var(--fcp-blue)' : '1px solid var(--border-card)',
+                            background: isWiping ? 'var(--fcp-blue-dim)' : 'var(--bg-secondary)',
                           }}
                         >
                           <img
@@ -1167,9 +978,10 @@ export function PreviewPanel({
                               height: 36,
                               objectFit: 'cover',
                               borderRadius: 4,
-                              background: '#000',
+                              background: '#0d0d0e',
                               flexShrink: 0,
                               cursor: 'pointer',
+                              border: '1px solid var(--rule-hairline)',
                             }}
                             onClick={() => {
                               setSplitCompare(false);
@@ -1177,26 +989,21 @@ export function PreviewPanel({
                             }}
                           />
                           <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-primary)' }}>{st.label}</div>
-                            <div style={{ fontSize: 9.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{st.timecode}</div>
+                            <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--ink-primary)' }}>{st.label}</div>
+                            <div style={{ fontSize: 9.5, color: 'var(--ink-muted)' }}>{st.timecode}</div>
                           </div>
                           <div style={{ display: 'flex', gap: 3 }}>
                             <button
                               type="button"
-                              className="anim-preset-chip"
-                              style={{
-                                padding: '2px 6px',
-                                fontSize: 9.5,
-                                color: isWiping ? '#f26353' : undefined,
-                                borderColor: isWiping ? '#e64b3c' : undefined,
-                              }}
+                              className={`anim-preset-chip ${isWiping ? 'active' : ''}`}
+                              style={{ padding: '2px 6px', fontSize: 9 }}
                               title="Split-Wipe Compare Still against Live Frame"
                               onClick={() => {
                                 setSplitCompare(false);
                                 setActiveRefStillId(isWiping ? null : st.id);
                               }}
                             >
-                              {isWiping ? 'Live' : 'Wipe'}
+                              {isWiping ? 'LIVE' : 'WIPE'}
                             </button>
                             <button
                               type="button"
@@ -1229,29 +1036,18 @@ export function PreviewPanel({
             </div>
           )}
 
-          <button
-            className={`gpu-pill-btn ${splitCompare ? 'ab-active' : ''}`}
-            title="Split-Screen Compare (Left: Original · Right: Graded)"
-            onClick={() => {
-              setActiveRefStillId(null);
-              setSplitCompare((v) => !v);
-            }}
-          >
-            A|B
-          </button>
-
           <div style={{ position: 'relative' }}>
             <button
-              className="compact-select-btn"
-              style={{ background: 'transparent', border: 'none' }}
+              className={`compact-select-btn ${openMenu === 'guides' ? 'active' : ''}`}
               onClick={() => setOpenMenu(openMenu === 'guides' ? null : 'guides')}
-              title="Preview Overlay Guides"
+              title="Viewer Display & Overlay Options"
             >
-              <Frame size={14} />
-              <ChevronDown size={11} />
+              <Frame size={11.5} />
+              <span>View</span>
+              <ChevronDown size={10} />
             </button>
             {openMenu === 'guides' && (
-              <div className="dropdown-menu align-right" style={{ minWidth: 185 }}>
+              <div className="dropdown-menu align-right" style={{ minWidth: 205 }}>
                 <button
                   className="dropdown-item"
                   onClick={() => {
@@ -1260,22 +1056,36 @@ export function PreviewPanel({
                   }}
                 >
                   <span>Title Safe Guides</span>
-                  <span style={{ color: safeGuides ? '#f26353' : 'var(--text-muted)', fontSize: 10 }}>
-                    {safeGuides ? 'ON' : 'OFF'}
+                  <span style={{ color: safeGuides ? 'currentColor' : 'var(--ink-muted)', fontSize: 10, fontWeight: 600 }}>
+                    {safeGuides ? 'On' : 'Off'}
                   </span>
                 </button>
                 <button
                   className="dropdown-item"
                   onClick={() => {
+                    setShowTransformGizmo((v) => !v);
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>Transform Handles</span>
+                  <span style={{ color: showTransformGizmo ? 'currentColor' : 'var(--ink-muted)', fontSize: 10, fontWeight: 600 }}>
+                    {showTransformGizmo ? 'On' : 'Off'}
+                  </span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setActiveRefStillId(null);
                     setSplitCompare((v) => !v);
                     setOpenMenu(null);
                   }}
                 >
                   <span>Before / After Split (A|B)</span>
-                  <span style={{ color: splitCompare ? '#f26353' : 'var(--text-muted)', fontSize: 10 }}>
-                    {splitCompare ? 'ON' : 'OFF'}
+                  <span style={{ color: splitCompare ? 'currentColor' : 'var(--ink-muted)', fontSize: 10, fontWeight: 600 }}>
+                    {splitCompare ? 'On' : 'Off'}
                   </span>
                 </button>
+                <div className="dropdown-divider" />
                 <button
                   className="dropdown-item"
                   onClick={() => {
@@ -1284,7 +1094,7 @@ export function PreviewPanel({
                   }}
                 >
                   <span>Force 4K Native Buffer</span>
-                  {quality === '4K Native' && <span style={{ color: '#f26353', fontSize: 10 }}>●</span>}
+                  {quality === '4K Native' && <span style={{ fontSize: 11, fontWeight: 700 }}>✓</span>}
                 </button>
               </div>
             )}
@@ -1292,7 +1102,7 @@ export function PreviewPanel({
         </div>
       </div>
 
-      {/* Center Video Monitor Stage + Slim Stereo VU Meter */}
+      {/* Center Video Monitor Stage (Pure Neutral Final Cut Pro Cinema Monitor) */}
       <div className="preview-stage" ref={stageRef}>
         <div
           className="preview-canvas-shell"
@@ -1315,18 +1125,18 @@ export function PreviewPanel({
                 top: 8,
                 left: '50%',
                 transform: 'translateX(-50%)',
-                padding: '2px 8px',
-                borderRadius: 4,
-                background: 'rgba(10, 10, 10, 0.82)',
-                border: '1px solid #363636',
-                color: '#f0f0f0',
-                fontSize: 10,
+                padding: '3px 10px',
+                borderRadius: 5,
+                background: 'rgba(20, 20, 22, 0.9)',
+                border: '1px solid var(--fcp-blue)',
+                color: '#f2f2f7',
+                fontSize: 10.5,
                 fontWeight: 500,
                 pointerEvents: 'none',
                 zIndex: 25,
               }}
             >
-              Previewing: {EFFECT_PRESETS[hoverEffectPreset].label}
+              Preview: {EFFECT_PRESETS[hoverEffectPreset].label}
             </div>
           )}
 
@@ -1336,14 +1146,14 @@ export function PreviewPanel({
               style={{
                 position: 'absolute',
                 inset: 0,
-                background: 'rgba(255,255,255,0.45)',
+                background: 'rgba(228, 255, 242, 0.35)',
                 pointerEvents: 'none',
                 zIndex: 40,
               }}
             />
           )}
 
-          {/* DaVinci Resolve Reference Still Split-Wipe Overlay */}
+          {/* Reference Still Split-Wipe Overlay */}
           {activeRefStill && !splitCompare && (
             <>
               <img
@@ -1367,7 +1177,7 @@ export function PreviewPanel({
                   bottom: 0,
                   left: `${splitPosition * 100}%`,
                   width: 1.5,
-                  background: '#e64b3c',
+                  background: 'var(--fcp-blue-bright)',
                   pointerEvents: 'none',
                   zIndex: 23,
                 }}
@@ -1380,15 +1190,15 @@ export function PreviewPanel({
                   zIndex: 23,
                   padding: '2px 7px',
                   borderRadius: 4,
-                  background: 'rgba(230, 75, 60, 0.92)',
+                  background: 'var(--fcp-blue)',
                   color: '#ffffff',
-                  fontSize: 9.5,
-                  fontWeight: 700,
-                  letterSpacing: '0.04em',
+                  fontSize: 10,
+                  fontWeight: 600,
+                  fontFamily: 'var(--font-mono)',
                   pointerEvents: 'none',
                 }}
               >
-                STILL · {activeRefStill.timecode}
+                Still · {activeRefStill.timecode}
               </div>
               <div
                 style={{
@@ -1398,15 +1208,15 @@ export function PreviewPanel({
                   zIndex: 23,
                   padding: '2px 7px',
                   borderRadius: 4,
-                  background: 'rgba(242, 242, 242, 0.9)',
-                  color: '#0a0a0a',
-                  fontSize: 9.5,
-                  fontWeight: 700,
-                  letterSpacing: '0.04em',
+                  background: 'rgba(20, 20, 22, 0.86)',
+                  border: '1px solid rgba(255, 255, 255, 0.16)',
+                  color: '#f2f2f7',
+                  fontSize: 10,
+                  fontWeight: 600,
                   pointerEvents: 'none',
                 }}
               >
-                LIVE
+                Live
               </div>
               <div
                 title="Drag to wipe Gallery Reference Still vs Live Frame"
@@ -1442,13 +1252,14 @@ export function PreviewPanel({
               >
                 <div
                   style={{
-                    width: 20,
-                    height: 20,
+                    width: 22,
+                    height: 22,
                     borderRadius: '50%',
-                    background: '#e64b3c',
+                    background: 'var(--fcp-blue)',
+                    border: '1.5px solid #ffffff',
                     color: '#ffffff',
-                    fontSize: 9,
-                    fontWeight: 800,
+                    fontSize: 10,
+                    fontWeight: 700,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -1469,34 +1280,33 @@ export function PreviewPanel({
                   position: 'absolute',
                   top: 8,
                   left: 8,
-                  padding: '2px 6px',
+                  padding: '2px 7px',
                   borderRadius: 4,
-                  background: 'rgba(10, 10, 10, 0.78)',
-                  color: '#d4d4d4',
-                  fontSize: 9.5,
+                  background: 'rgba(20, 20, 22, 0.86)',
+                  border: '1px solid rgba(255,255,255,0.14)',
+                  color: '#e8e8ec',
+                  fontSize: 10,
                   fontWeight: 600,
-                  letterSpacing: '0.04em',
                   pointerEvents: 'none',
                 }}
               >
-                ORIGINAL
+                Original
               </div>
               <div
                 style={{
                   position: 'absolute',
                   top: 8,
                   right: 8,
-                  padding: '2px 6px',
+                  padding: '2px 7px',
                   borderRadius: 4,
-                  background: 'rgba(242, 242, 242, 0.9)',
-                  color: '#0a0a0a',
-                  fontSize: 9.5,
-                  fontWeight: 700,
-                  letterSpacing: '0.04em',
+                  background: 'var(--fcp-blue)',
+                  color: '#ffffff',
+                  fontSize: 10,
+                  fontWeight: 600,
                   pointerEvents: 'none',
                 }}
               >
-                GRADED
+                Graded
               </div>
               <div
                 title="Drag to wipe Before / After color grade"
@@ -1534,13 +1344,14 @@ export function PreviewPanel({
               >
                 <div
                   style={{
-                    width: 20,
-                    height: 20,
+                    width: 22,
+                    height: 22,
                     borderRadius: '50%',
-                    background: '#f2f2f2',
-                    color: '#0a0a0a',
-                    fontSize: 9,
-                    fontWeight: 800,
+                    background: '#f2f2f7',
+                    border: '1.5px solid #121213',
+                    color: '#121213',
+                    fontSize: 10,
+                    fontWeight: 700,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -1650,8 +1461,8 @@ export function PreviewPanel({
                   >
                     <polygon
                       points={polyStr}
-                      fill="rgba(245, 158, 11, 0.06)"
-                      stroke="#f59e0b"
+                      fill="rgba(10, 132, 255, 0.1)"
+                      stroke="#409cff"
                       strokeWidth={1.6}
                       strokeDasharray="5 3"
                     />
@@ -1661,9 +1472,9 @@ export function PreviewPanel({
                         cx={pt.x * displayBox.width}
                         cy={pt.y * displayBox.height}
                         r={5}
-                        fill="#141414"
-                        stroke="#f59e0b"
-                        strokeWidth={1.8}
+                        fill="#0a84ff"
+                        stroke="#ffffff"
+                        strokeWidth={1.6}
                         style={{ cursor: 'move' }}
                         onClick={(e) => e.stopPropagation()}
                         onMouseDown={(e) => startVertexDrag(e, idx)}
@@ -1757,7 +1568,7 @@ export function PreviewPanel({
                             rx={rxPx + fPx}
                             ry={ryPx + fPx}
                             fill="none"
-                            stroke="rgba(245, 158, 11, 0.35)"
+                            stroke="rgba(228, 255, 242, 0.4)"
                             strokeDasharray="3 4"
                             strokeWidth={1}
                           />
@@ -1768,7 +1579,7 @@ export function PreviewPanel({
                           rx={rxPx}
                           ry={ryPx}
                           fill="none"
-                          stroke="#f59e0b"
+                          stroke="#409cff"
                           strokeWidth={1.6}
                         />
                       </>
@@ -1782,7 +1593,7 @@ export function PreviewPanel({
                             width={(rxPx + fPx) * 2}
                             height={(ryPx + fPx) * 2}
                             fill="none"
-                            stroke="rgba(245, 158, 11, 0.35)"
+                            stroke="rgba(255, 255, 255, 0.4)"
                             strokeDasharray="3 4"
                             strokeWidth={1}
                           />
@@ -1793,7 +1604,7 @@ export function PreviewPanel({
                           width={rxPx * 2}
                           height={ryPx * 2}
                           fill="none"
-                          stroke="#f59e0b"
+                          stroke="#409cff"
                           strokeWidth={1.6}
                         />
                       </>
@@ -1805,13 +1616,13 @@ export function PreviewPanel({
                           y1={0}
                           x2={displayBox.width}
                           y2={0}
-                          stroke="#f59e0b"
+                          stroke="#409cff"
                           strokeWidth={1.6}
                         />
                         {fPx > 2 && (
                           <>
-                            <line x1={-displayBox.width} y1={-fPx} x2={displayBox.width} y2={-fPx} stroke="rgba(245,158,11,0.4)" strokeDasharray="4 4" strokeWidth={1} />
-                            <line x1={-displayBox.width} y1={fPx} x2={displayBox.width} y2={fPx} stroke="rgba(245,158,11,0.4)" strokeDasharray="4 4" strokeWidth={1} />
+                            <line x1={-displayBox.width} y1={-fPx} x2={displayBox.width} y2={-fPx} stroke="rgba(255,255,255,0.4)" strokeDasharray="4 4" strokeWidth={1} />
+                            <line x1={-displayBox.width} y1={fPx} x2={displayBox.width} y2={fPx} stroke="rgba(255,255,255,0.4)" strokeDasharray="4 4" strokeWidth={1} />
                           </>
                         )}
                       </>
@@ -1823,16 +1634,16 @@ export function PreviewPanel({
                       y1={mk.mode === 'linear' ? 0 : -ryPx}
                       x2={0}
                       y2={(mk.mode === 'linear' ? 0 : -ryPx) - 20}
-                      stroke="#f59e0b"
+                      stroke="#409cff"
                       strokeWidth={1.2}
                     />
                     <circle
                       cx={0}
                       cy={(mk.mode === 'linear' ? 0 : -ryPx) - 22}
                       r={4.5}
-                      fill="#141414"
-                      stroke="#f59e0b"
-                      strokeWidth={1.6}
+                      fill="#0a84ff"
+                      stroke="#ffffff"
+                      strokeWidth={1.5}
                       style={{ pointerEvents: 'all', cursor: 'grab' }}
                       onMouseDown={(e) => startMaskDrag(e, 'rot')}
                     />
@@ -1845,10 +1656,10 @@ export function PreviewPanel({
                           y={-4}
                           width={8}
                           height={8}
-                          rx={1.5}
-                          fill="#141414"
-                          stroke="#f59e0b"
-                          strokeWidth={1.5}
+                          rx={2}
+                          fill="#0a84ff"
+                          stroke="#ffffff"
+                          strokeWidth={1.4}
                           style={{ pointerEvents: 'all', cursor: 'ew-resize' }}
                           onMouseDown={(e) => startMaskDrag(e, 'rx')}
                         />
@@ -1857,10 +1668,10 @@ export function PreviewPanel({
                           y={ryPx - 4}
                           width={8}
                           height={8}
-                          rx={1.5}
-                          fill="#141414"
-                          stroke="#f59e0b"
-                          strokeWidth={1.5}
+                          rx={2}
+                          fill="#0a84ff"
+                          stroke="#ffffff"
+                          strokeWidth={1.4}
                           style={{ pointerEvents: 'all', cursor: 'ns-resize' }}
                           onMouseDown={(e) => startMaskDrag(e, 'ry')}
                         />
@@ -1872,14 +1683,14 @@ export function PreviewPanel({
                       cx={0}
                       cy={0}
                       r={6}
-                      fill="rgba(245, 158, 11, 0.22)"
-                      stroke="#f59e0b"
+                      fill="rgba(10, 132, 255, 0.25)"
+                      stroke="#409cff"
                       strokeWidth={1.5}
                       style={{ pointerEvents: 'all', cursor: 'move' }}
                       onMouseDown={(e) => startMaskDrag(e, 'move')}
                     />
-                    <line x1={-4} y1={0} x2={4} y2={0} stroke="#f59e0b" strokeWidth={1.2} />
-                    <line x1={0} y1={-4} x2={0} y2={4} stroke="#f59e0b" strokeWidth={1.2} />
+                    <line x1={-4} y1={0} x2={4} y2={0} stroke="#ffffff" strokeWidth={1.2} />
+                    <line x1={0} y1={-4} x2={0} y2={4} stroke="#ffffff" strokeWidth={1.2} />
                   </g>
                 </svg>
               );
@@ -1894,12 +1705,12 @@ export function PreviewPanel({
                 transform: 'translateX(-50%)',
                 padding: '3px 9px',
                 borderRadius: 5,
-                background: 'rgba(15, 15, 18, 0.88)',
-                border: '1px solid rgba(245, 158, 11, 0.55)',
-                color: '#fbbf24',
-                fontSize: 10.5,
-                fontWeight: 600,
+                background: 'rgba(18, 18, 20, 0.92)',
+                border: '1px solid var(--fcp-blue)',
+                color: '#f2f2f7',
                 fontFamily: 'var(--font-mono)',
+                fontSize: 10,
+                fontWeight: 600,
                 pointerEvents: 'none',
                 zIndex: 28,
               }}
@@ -2028,63 +1839,63 @@ export function PreviewPanel({
             />
           )}
         </div>
-
-        {/* Ultra-Slim Studio Stereo VU Meter */}
-        <div className="vu-meter-strip" title="Stereo Master Audio Level">
-          <div className="vu-bar-track">
-            <div ref={vuLeftRef} className="vu-bar-fill" style={{ height: '0%' }} />
-          </div>
-          <div className="vu-bar-track">
-            <div ref={vuRightRef} className="vu-bar-fill" style={{ height: '0%' }} />
-          </div>
-        </div>
       </div>
 
-      {/* Bottom Playback Transport Controls */}
+      {/* Bottom FCP Viewer Controls: Left On-Canvas Tools · Center Playback · Right Output */}
       <div className="preview-transport">
-        <div className="timecode-group">
-          <input
-            ref={timeInputRef}
-            className="timecode-box"
-            defaultValue={formatTimecode(currentTime, sequence.fps)}
-            aria-label="Current timecode"
-            onFocus={(e) => {
-              setIsEditingTime(true);
-              setTimeDraft(e.target.value);
+        <div className="viewer-left-tools">
+          <button
+            className={`compact-select-btn ${showTransformGizmo ? 'active' : ''}`}
+            title="Toggle On-Canvas Transform Handles"
+            onClick={() => setShowTransformGizmo((v) => !v)}
+          >
+            <Move size={11} />
+            <span className="hide-compact">Transform</span>
+          </button>
+
+          <button
+            className={`compact-select-btn ${splitCompare ? 'active' : ''}`}
+            title="Split-Screen Compare (Left: Original · Right: Graded)"
+            onClick={() => {
+              setActiveRefStillId(null);
+              setSplitCompare((v) => !v);
             }}
-            onChange={(e) => setTimeDraft(e.target.value)}
-            onBlur={() => {
-              setIsEditingTime(false);
-              const parsed = parseTimecode(timeDraft, sequence.fps);
-              if (parsed !== null) {
-                onSeek(clamp(parsed, 0, Math.max(totalDuration, 35)));
-              } else if (timeInputRef.current) {
-                timeInputRef.current.value = formatTimecode(playbackClock.time, sequence.fps);
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-            }}
-          />
-          <span className="timecode-total">
-            / {formatTimecode(totalDuration, sequence.fps)}
-          </span>
+          >
+            <span>A/B</span>
+          </button>
+
+          <button
+            className="compact-select-btn"
+            title="Grab Still Frame (Reference Wipe & PNG Snapshot)"
+            onClick={handleGrabStill}
+          >
+            <Camera size={11} />
+            <span className="hide-compact">Still</span>
+          </button>
+
+          <button
+            className={`compact-select-btn ${safeGuides ? 'active' : ''}`}
+            title="Toggle Title Safe Guides"
+            onClick={onToggleSafeGuides}
+          >
+            <Frame size={11} />
+          </button>
         </div>
 
         <div className="transport-controls">
           <button
-            className="transport-btn"
+            className="transport-btn hide-compact"
             title="Jump to Start (Home)"
             onClick={() => onSeek(sequence.inPoint ?? 0)}
           >
-            <SkipBack size={14} />
+            <SkipBack size={13.5} />
           </button>
           <button
             className="transport-btn"
             title="Previous Frame (←)"
             onClick={() => onSeek(Math.max(0, playbackClock.time - frameStep))}
           >
-            <StepBack size={14} />
+            <StepBack size={13.5} />
           </button>
           <button
             className="transport-btn play-main"
@@ -2092,9 +1903,9 @@ export function PreviewPanel({
             onClick={onTogglePlay}
           >
             {isPlaying ? (
-              <Pause size={16} fill="currentColor" />
+              <Pause size={14.5} fill="currentColor" />
             ) : (
-              <Play size={16} fill="currentColor" style={{ marginLeft: 1 }} />
+              <Play size={14.5} fill="currentColor" style={{ marginLeft: 1 }} />
             )}
           </button>
           <button
@@ -2102,28 +1913,23 @@ export function PreviewPanel({
             title="Next Frame (→)"
             onClick={() => onSeek(playbackClock.time + frameStep)}
           >
-            <StepForward size={14} />
+            <StepForward size={13.5} />
           </button>
           <button
-            className="transport-btn"
+            className="transport-btn hide-compact"
             title="Jump to End (End)"
             onClick={() => onSeek(sequence.outPoint ?? totalDuration)}
           >
-            <SkipForward size={14} />
+            <SkipForward size={13.5} />
           </button>
 
           <button
             className={`transport-btn ${loopRange ? 'active' : ''}`}
-            style={{
-              width: 24,
-              height: 24,
-              marginLeft: 2,
-              color: loopRange ? '#f26353' : undefined,
-            }}
+            style={{ width: 24, height: 24, marginLeft: 2 }}
             title="Loop Playback / Work Area"
             onClick={onToggleLoop}
           >
-            <Repeat size={12.5} />
+            <Repeat size={12} />
           </button>
 
           {isPlaying && shuttleRate !== 1 && (
@@ -2132,19 +1938,17 @@ export function PreviewPanel({
         </div>
 
         <div className="preview-right-controls">
-          <StereoBroadcastMeter isPlaying={isPlaying} />
-
           <div style={{ position: 'relative' }}>
             <button
               className="compact-select-btn"
               title="Aspect Ratio"
               onClick={() => setOpenMenu(openMenu === 'aspect' ? null : 'aspect')}
             >
-              <Monitor size={12} />
-              <ChevronDown size={11} />
+              <Monitor size={11} />
+              <ChevronDown size={10} />
             </button>
             {openMenu === 'aspect' && (
-              <div className="dropdown-menu align-right" style={{ bottom: 'calc(100% + 4px)', top: 'auto', minWidth: 155 }}>
+              <div className="dropdown-menu align-right" style={{ bottom: 'calc(100% + 4px)', top: 'auto', minWidth: 162 }}>
                 <button
                   className="dropdown-item"
                   onClick={() => {
@@ -2182,11 +1986,11 @@ export function PreviewPanel({
               title="GPU Preview Resolution"
               onClick={() => setOpenMenu(openMenu === 'quality' ? null : 'quality')}
             >
-              <span>{quality === '4K Native' ? '4K' : quality}</span>
-              <ChevronDown size={11} />
+              <span>{quality === '4K Native' ? '4K' : quality === 'Quarter' ? 'QTR' : quality.toUpperCase()}</span>
+              <ChevronDown size={10} />
             </button>
             {openMenu === 'quality' && (
-              <div className="dropdown-menu align-right" style={{ bottom: 'calc(100% + 4px)', top: 'auto', minWidth: 132 }}>
+              <div className="dropdown-menu align-right" style={{ bottom: 'calc(100% + 4px)', top: 'auto', minWidth: 136 }}>
                 {(['4K Native', 'Full', 'Half', 'Quarter'] as QualityMode[]).map((q) => (
                   <button
                     key={q}
@@ -2197,7 +2001,7 @@ export function PreviewPanel({
                     }}
                   >
                     <span>{q}</span>
-                    {quality === q && <span style={{ color: '#f26353', fontSize: 10 }}>●</span>}
+                    {quality === q && <span style={{ fontSize: 11, fontWeight: 700 }}>✓</span>}
                   </button>
                 ))}
               </div>
@@ -2209,7 +2013,7 @@ export function PreviewPanel({
             title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Preview'}
             onClick={toggleFullscreen}
           >
-            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            {isFullscreen ? <Minimize2 size={13.5} /> : <Maximize2 size={13.5} />}
           </button>
         </div>
       </div>

@@ -49,7 +49,7 @@ export function LiveHistogramScope({
       const h = canvas.height;
 
       ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = '#0d0d0d';
+      ctx.fillStyle = '#121214';
       ctx.fillRect(0, 0, w, h);
 
       if (!frame) return;
@@ -259,8 +259,8 @@ export function LiveHistogramScope({
         style={{
           width: '100%',
           height: mode === 'vector' ? 92 : 68,
-          borderRadius: 6,
-          border: '1px solid var(--border-subtle)',
+          borderRadius: 5,
+          border: '1px solid var(--border-card)',
           display: 'block',
         }}
       />
@@ -481,9 +481,9 @@ export function ToneCurveEditor({ curves, onChange }: ToneCurveEditorProps) {
         style={{
           width: '100%',
           height: 116,
-          background: '#111116',
-          borderRadius: 6,
-          border: '1px solid var(--border-subtle)',
+          background: '#121214',
+          borderRadius: 5,
+          border: '1px solid var(--border-card)',
           cursor: 'crosshair',
           display: 'block',
         }}
@@ -491,13 +491,13 @@ export function ToneCurveEditor({ curves, onChange }: ToneCurveEditorProps) {
       >
         {/* Grid lines */}
         {[29, 58, 87].map((y) => (
-          <line key={`h-${y}`} x1="0" y1={y} x2="200" y2={y} stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+          <line key={`h-${y}`} x1="0" y1={y} x2="200" y2={y} stroke="rgba(255,255,255,0.07)" strokeWidth="1" />
         ))}
         {[50, 100, 150].map((x) => (
-          <line key={`v-${x}`} x1={x} y1="0" x2={x} y2="116" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+          <line key={`v-${x}`} x1={x} y1="0" x2={x} y2="116" stroke="rgba(255,255,255,0.07)" strokeWidth="1" />
         ))}
         {/* Identity diagonal */}
-        <line x1="0" y1="116" x2="200" y2="0" stroke="rgba(255,255,255,0.12)" strokeDasharray="3 3" strokeWidth="1" />
+        <line x1="0" y1="116" x2="200" y2="0" stroke="rgba(255,255,255,0.16)" strokeDasharray="3 3" strokeWidth="1" />
 
         {/* Evaluated Monotone Cubic Spline Curve */}
         <path d={pathD} fill="none" stroke={CHANNEL_COLOR[channel]} strokeWidth="2" />
@@ -509,7 +509,7 @@ export function ToneCurveEditor({ curves, onChange }: ToneCurveEditorProps) {
             cx={pt.x * 200}
             cy={(1 - pt.y) * 116}
             r={4.2}
-            fill="#141414"
+            fill="#1c1c1e"
             stroke={CHANNEL_COLOR[channel]}
             strokeWidth="1.8"
             style={{ cursor: 'grab' }}
@@ -571,9 +571,9 @@ export function HslSecondaryMixer({
         style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(8, 1fr)',
-          gap: 4,
-          background: '#111113',
-          border: '1px solid var(--border-subtle)',
+          gap: 3,
+          background: 'var(--bg-secondary)',
+          border: '1px solid var(--border-card)',
           borderRadius: 6,
           padding: 4,
         }}
@@ -598,9 +598,9 @@ export function HslSecondaryMixer({
                 height: 22,
                 borderRadius: 4,
                 border: selected
-                  ? '1.5px solid rgba(255,255,255,0.85)'
-                  : '1px solid rgba(255,255,255,0.08)',
-                background: selected ? 'rgba(255,255,255,0.09)' : 'transparent',
+                  ? '1.5px solid var(--fcp-blue-bright)'
+                  : '1px solid var(--rule-hairline)',
+                background: selected ? 'var(--bg-hover)' : 'transparent',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -610,11 +610,11 @@ export function HslSecondaryMixer({
             >
               <span
                 style={{
-                  width: 11,
-                  height: 11,
-                  borderRadius: '50%',
+                  width: 10,
+                  height: 10,
+                  borderRadius: 2,
                   background: band.swatch,
-                  boxShadow: bandSolo ? `0 0 0 2px #111, 0 0 0 3.5px ${band.swatch}` : 'none',
+                  boxShadow: bandSolo ? `0 0 0 1.5px var(--bg-secondary), 0 0 0 3px ${band.swatch}` : 'none',
                 }}
               />
               {modified && (
@@ -626,7 +626,7 @@ export function HslSecondaryMixer({
                     width: 4,
                     height: 4,
                     borderRadius: '50%',
-                    background: '#f26353',
+                    background: 'var(--fcp-blue-bright)',
                   }}
                 />
               )}
@@ -642,18 +642,18 @@ export function HslSecondaryMixer({
             style={{
               width: 8,
               height: 8,
-              borderRadius: '50%',
+              borderRadius: 2,
               background: activeMeta.swatch,
               flexShrink: 0,
             }}
           />
-          <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-primary)' }}>
+          <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-primary)' }}>
             {activeMeta.label}
           </span>
           <span
             style={{
               fontSize: 10,
-              color: 'var(--text-muted)',
+              color: 'var(--ink-muted)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -667,10 +667,11 @@ export function HslSecondaryMixer({
             type="button"
             className={`anim-preset-chip ${isSolo ? 'active' : ''}`}
             style={{
-              padding: '2px 6px',
+              padding: '2px 7px',
               fontSize: 10,
-              borderColor: isSolo ? '#e64b3c' : undefined,
-              color: isSolo ? '#f26353' : undefined,
+              borderColor: isSolo ? 'var(--fcp-blue)' : undefined,
+              color: isSolo ? 'var(--fcp-blue-bright)' : undefined,
+              background: isSolo ? 'var(--fcp-blue-dim)' : undefined,
             }}
             title="Qualifier Highlight Matte: isolate pixels targeted by this hue band"
             onClick={() => onChangeSoloBand(isSolo ? undefined : activeMeta.index)}

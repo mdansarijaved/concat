@@ -4,11 +4,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Command,
+  Download,
   FolderOpen,
   History,
-  LayoutGrid,
-  Save,
+  Moon,
   SlidersHorizontal,
+  Sun,
   Upload,
 } from 'lucide-react';
 import type { HistoryLogEntry } from '../hooks/useEditorStore';
@@ -27,7 +28,10 @@ interface TopBarProps {
   onJumpToHistory: (index: number) => void;
   hasSelection: boolean;
   showLeftPanel: boolean;
+  showTimeline?: boolean;
   showInspector: boolean;
+  theme?: 'dark' | 'light';
+  onToggleTheme?: () => void;
   onRenameProject: (name: string) => void;
   onSaveNow: () => void;
   onOpenProjects: () => void;
@@ -44,6 +48,7 @@ interface TopBarProps {
   onToggleSafeGuides: () => void;
   onToggleSnapping: () => void;
   onToggleLeftPanel: () => void;
+  onToggleTimeline?: () => void;
   onToggleInspector: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
@@ -55,7 +60,7 @@ interface TopBarProps {
   onImportProjectJson: () => void;
 }
 
-type OpenMenu = 'file' | 'edit' | 'view' | 'history' | 'layout' | 'settings' | null;
+type OpenMenu = 'file' | 'edit' | 'view' | 'history' | 'settings' | null;
 
 export function TopBar({
   projectName,
@@ -71,7 +76,10 @@ export function TopBar({
   onJumpToHistory,
   hasSelection,
   showLeftPanel,
+  showTimeline = true,
   showInspector,
+  theme = 'dark',
+  onToggleTheme,
   onRenameProject,
   onSaveNow,
   onOpenProjects,
@@ -88,6 +96,7 @@ export function TopBar({
   onToggleSafeGuides,
   onToggleSnapping,
   onToggleLeftPanel,
+  onToggleTimeline,
   onToggleInspector,
   onZoomIn,
   onZoomOut,
@@ -124,17 +133,15 @@ export function TopBar({
 
   return (
     <header className="top-bar" ref={barRef}>
-      {/* Left: Real Web Brand Mark (NO fake macOS traffic lights!) & File / Edit / View */}
+      {/* Left: FCP Clapper Icon + Menus + FCP Top-Left Media Import */}
       <div className="top-bar-left">
-        <div className="brand-mark" aria-label="Concat Studio">
+        <div className="brand-mark" aria-label="Concat Pro Studio">
           <img
             src="/logo.svg"
             alt=""
-            width={22}
-            height={22}
-            aria-hidden="true"
-            draggable={false}
-            style={{ display: 'block', borderRadius: 5, flexShrink: 0 }}
+            width={18}
+            height={18}
+            style={{ display: 'block', borderRadius: 4, flexShrink: 0 }}
           />
           <span>Concat</span>
         </div>
@@ -152,7 +159,7 @@ export function TopBar({
             {openMenu === 'file' && (
               <div className="dropdown-menu">
                 <button className="dropdown-item" onClick={() => { setOpenMenu(null); onOpenProjects(); }}>
-                  <span>Projects Hub…</span>
+                  <span>Projects Vault…</span>
                   <span className="dropdown-shortcut">⌘O</span>
                 </button>
                 <button className="dropdown-item" onClick={() => { setOpenMenu(null); onNewProject(); }}>
@@ -180,7 +187,7 @@ export function TopBar({
                 </button>
                 <div className="dropdown-divider" />
                 <button className="dropdown-item" onClick={() => { setOpenMenu(null); onOpenExport(); }}>
-                  <span>Export Video…</span>
+                  <span>Export Master Video…</span>
                   <span className="dropdown-shortcut">⌘E</span>
                 </button>
                 <div className="dropdown-divider" />
@@ -210,7 +217,7 @@ export function TopBar({
                 </button>
                 <div className="dropdown-divider" />
                 <button className="dropdown-item" onClick={() => { setOpenMenu(null); onSplit(); }}>
-                  <span>Split at Playhead</span>
+                  <span>Blade / Split at Playhead</span>
                   <span className="dropdown-shortcut">⌘B</span>
                 </button>
                 <button className="dropdown-item" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onDuplicate(); }}>
@@ -247,14 +254,37 @@ export function TopBar({
                   <span className="dropdown-shortcut">⇧Z</span>
                 </button>
                 <div className="dropdown-divider" />
+                <button className="dropdown-item" onClick={() => { onToggleLeftPanel(); setOpenMenu(null); }}>
+                  <span>Media Browser</span>
+                  {showLeftPanel && <Check size={12} color="currentColor" />}
+                </button>
+                {onToggleTimeline && (
+                  <button className="dropdown-item" onClick={() => { onToggleTimeline(); setOpenMenu(null); }}>
+                    <span>Timeline Workspace</span>
+                    {showTimeline && <Check size={12} color="currentColor" />}
+                  </button>
+                )}
+                <button className="dropdown-item" onClick={() => { onToggleInspector(); setOpenMenu(null); }}>
+                  <span>Inspector</span>
+                  {showInspector && <Check size={12} color="currentColor" />}
+                </button>
+                <div className="dropdown-divider" />
                 <button className="dropdown-item" onClick={() => { onToggleSafeGuides(); setOpenMenu(null); }}>
                   <span>Title Safe Guides</span>
-                  {safeGuides && <Check size={13} color="#f26353" />}
+                  {safeGuides && <Check size={12} color="currentColor" />}
                 </button>
                 <button className="dropdown-item" onClick={() => { onToggleSnapping(); setOpenMenu(null); }}>
                   <span>Magnetic Snapping</span>
-                  {snapping && <Check size={13} color="#f26353" />}
+                  {snapping && <Check size={12} color="currentColor" />}
                 </button>
+                {onToggleTheme && (
+                  <>
+                    <div className="dropdown-divider" />
+                    <button className="dropdown-item" onClick={() => { onToggleTheme(); setOpenMenu(null); }}>
+                      <span>{theme === 'light' ? 'Switch to Pro Dark Mode' : 'Switch to Light Mode'}</span>
+                    </button>
+                  </>
+                )}
                 <div className="dropdown-divider" />
                 <button className="dropdown-item" onClick={() => { setOpenMenu(null); onOpenCommandPalette(); }}>
                   <span>Command Palette…</span>
@@ -268,19 +298,31 @@ export function TopBar({
             )}
           </div>
         </nav>
+
+        <div className="header-divider" />
+
+        <button
+          className="fcp-top-import-btn"
+          onClick={onImportClick}
+          title="Import Media Files (⌘I)"
+        >
+          <Download size={12} strokeWidth={2.1} color="var(--fcp-blue-bright)" />
+          <span className="hide-compact">Import</span>
+        </button>
       </div>
 
-      {/* Center: Projects Switcher + Inline Editable Project Title + Live Vault Save Status */}
+      {/* Center: FCP Library Pill + Inline Editable Project Name + Auto-Save Status */}
       <div className="top-bar-center">
         <button
-          className="compact-select-btn"
-          style={{ height: 22, padding: '0 8px', gap: 5, fontSize: 11 }}
-          title="Open Projects Hub (⌘O)"
+          className="project-vault-btn"
+          title="Open Projects Library (⌘O)"
           onClick={onOpenProjects}
         >
-          <FolderOpen size={11.5} color="#f26353" />
-          <span>Projects{projectCount && projectCount > 1 ? ` (${projectCount})` : ''}</span>
+          <FolderOpen size={11.5} color="var(--fcp-blue-bright)" />
+          <span>Library{projectCount && projectCount > 1 ? ` (${projectCount})` : ''}</span>
         </button>
+
+        <span style={{ color: 'var(--ink-muted)', fontSize: 11, userSelect: 'none' }}>/</span>
 
         {editingTitle ? (
           <input
@@ -312,34 +354,54 @@ export function TopBar({
           className="project-status"
           onClick={onSaveNow}
           style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            cursor: 'pointer',
             color:
               saveStatus === 'error'
-                ? '#fca5a5'
+                ? 'var(--fcp-red)'
                 : saveStatus === 'saving'
-                ? '#fcd34d'
-                : 'var(--text-muted)',
+                ? 'var(--fcp-blue-bright)'
+                : 'var(--ink-muted)',
           }}
           title={
             saveStatus === 'error'
               ? 'Browser storage quota error — click to retry saving'
               : lastSavedAt
-              ? `Saved to browser vault at ${new Date(lastSavedAt).toLocaleTimeString()} — click or press ⌘S to save now`
-              : 'Auto-saved to browser vault — click or press ⌘S to save now'
+              ? `Saved to browser library at ${new Date(lastSavedAt).toLocaleTimeString()} — click or press ⌘S to save now`
+              : 'Auto-saved to browser library — click or press ⌘S to save now'
           }
         >
-          <Save size={10} />
-          <span>
-            {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save Failed' : 'Saved'}
+          <span
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              flexShrink: 0,
+              background:
+                saveStatus === 'error'
+                  ? 'var(--fcp-red)'
+                  : saveStatus === 'saving'
+                  ? 'var(--fcp-blue-bright)'
+                  : 'var(--fcp-green)',
+            }}
+          />
+          <span className="hide-compact">
+            {saveStatus === 'saving' ? 'Saving' : saveStatus === 'error' ? 'Error' : 'Saved'}
           </span>
         </button>
       </div>
 
-      {/* Right: Quick Search ⌘K, Photoshop History Stack, Layout, Settings, Clean White Export CTA */}
+      {/* Right: Theme Toggle, ⌘K, History, Sequence Settings, Export CTA */}
       <div className="top-bar-right">
+        {onToggleTheme && (
+          <button
+            className="icon-btn"
+            title={theme === 'light' ? 'Switch to Void Obsidian Dark Theme' : 'Switch to Archival Gallery Light Theme'}
+            onClick={onToggleTheme}
+            aria-label="Toggle color theme"
+          >
+            {theme === 'light' ? <Moon size={13.5} /> : <Sun size={13.5} />}
+          </button>
+        )}
+
         <button
           className="cmd-trigger-btn"
           title="Command Palette (⌘K)"
@@ -355,12 +417,12 @@ export function TopBar({
             title={`Edit History (${historyEntries.length} states)`}
             onClick={() => setOpenMenu(openMenu === 'history' ? null : 'history')}
           >
-            <History size={14.5} />
+            <History size={14} />
           </button>
           {openMenu === 'history' && (
             <div
               className="dropdown-menu align-right"
-              style={{ width: 256, maxHeight: 320, display: 'flex', flexDirection: 'column', padding: 0 }}
+              style={{ width: 264, maxHeight: 320, display: 'flex', flexDirection: 'column', padding: 0 }}
             >
               <div
                 style={{
@@ -368,15 +430,16 @@ export function TopBar({
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   padding: '8px 10px',
-                  borderBottom: '1px solid var(--border-subtle)',
+                  borderBottom: '1px solid var(--rule-hairline)',
+                  background: 'var(--bg-rail)',
                   fontSize: 11,
                   fontWeight: 600,
-                  color: 'var(--text-primary)',
+                  color: 'var(--ink-primary)',
                 }}
               >
-                <span>History Stack</span>
-                <span style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 500 }}>
-                  {historyEntries.length} {historyEntries.length === 1 ? 'step' : 'steps'}
+                <span>Edit History</span>
+                <span style={{ fontSize: 10, color: 'var(--ink-muted)', fontWeight: 500 }}>
+                  {historyEntries.length}
                 </span>
               </div>
               <div style={{ overflowY: 'auto', padding: 4, display: 'flex', flexDirection: 'column', gap: 1 }}>
@@ -391,9 +454,10 @@ export function TopBar({
                       key={`${entry.id}-${entry.index}`}
                       className="dropdown-item"
                       style={{
-                        opacity: entry.isFuture ? 0.48 : 1,
-                        background: entry.isCurrent ? '#232328' : undefined,
-                        color: entry.isCurrent ? '#f2f2f5' : undefined,
+                        opacity: entry.isFuture ? 0.45 : 1,
+                        background: entry.isCurrent ? 'var(--fcp-blue-dim)' : undefined,
+                        color: entry.isCurrent ? 'var(--ink-primary)' : undefined,
+                        borderLeft: entry.isCurrent ? '2px solid var(--fcp-blue)' : '2px solid transparent',
                         padding: '5px 8px',
                       }}
                       onClick={() => {
@@ -419,17 +483,17 @@ export function TopBar({
                             borderRadius: '50%',
                             flexShrink: 0,
                             background: entry.isCurrent
-                              ? '#f26353'
+                              ? 'var(--fcp-blue-bright)'
                               : entry.isFuture
-                              ? 'rgba(255,255,255,0.2)'
-                              : 'rgba(255,255,255,0.45)',
+                              ? 'var(--border-card)'
+                              : 'var(--ink-muted)',
                           }}
                         />
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {entry.label}
                         </span>
                       </span>
-                      <span className="dropdown-shortcut" style={{ fontSize: 9.5 }}>
+                      <span className="dropdown-shortcut" style={{ fontSize: 9 }}>
                         {timeStr}
                       </span>
                     </button>
@@ -442,61 +506,46 @@ export function TopBar({
 
         <div style={{ position: 'relative' }}>
           <button
-            className={`icon-btn ${openMenu === 'layout' ? 'active' : ''}`}
-            title="Workspace Panels"
-            onClick={() => setOpenMenu(openMenu === 'layout' ? null : 'layout')}
-          >
-            <LayoutGrid size={15} />
-          </button>
-          {openMenu === 'layout' && (
-            <div className="dropdown-menu align-right">
-              <button className="dropdown-item" onClick={() => { onToggleLeftPanel(); setOpenMenu(null); }}>
-                <span>Media Library Panel</span>
-                {showLeftPanel && <Check size={13} color="#f26353" />}
-              </button>
-              <button className="dropdown-item" onClick={() => { onToggleInspector(); setOpenMenu(null); }}>
-                <span>Inspector Panel</span>
-                {showInspector && <Check size={13} color="#f26353" />}
-              </button>
-              <button className="dropdown-item" onClick={() => { onToggleSafeGuides(); setOpenMenu(null); }}>
-                <span>Preview Safe Guides</span>
-                {safeGuides && <Check size={13} color="#f26353" />}
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div style={{ position: 'relative' }}>
-          <button
             className={`icon-btn ${openMenu === 'settings' ? 'active' : ''}`}
             title="Sequence Settings"
             onClick={() => setOpenMenu(openMenu === 'settings' ? null : 'settings')}
           >
-            <SlidersHorizontal size={15} />
+            <SlidersHorizontal size={14} />
           </button>
           {openMenu === 'settings' && (
             <div className="dropdown-menu align-right">
-              <div style={{ padding: '5px 9px', fontSize: 10.5, color: 'var(--text-muted)', fontWeight: 600 }}>
+              <div
+                style={{
+                  padding: '5px 9px',
+                  fontSize: 10.5,
+                  color: 'var(--ink-muted)',
+                  fontWeight: 600,
+                }}
+              >
                 Frame Rate
               </div>
               {[24, 30, 60].map((rate) => (
                 <button key={rate} className="dropdown-item" onClick={() => { onChangeFps(rate); setOpenMenu(null); }}>
                   <span>{rate} fps</span>
-                  {fps === rate && <Check size={13} color="#f26353" />}
+                  {fps === rate && <Check size={12} color="currentColor" />}
                 </button>
               ))}
               <div className="dropdown-divider" />
               <button className="dropdown-item" onClick={() => { onToggleSnapping(); setOpenMenu(null); }}>
-                <span>Timeline Snapping</span>
-                {snapping && <Check size={13} color="#f26353" />}
+                <span>Magnetic Snapping</span>
+                {snapping && <Check size={12} color="currentColor" />}
+              </button>
+              <button className="dropdown-item" onClick={() => { onToggleSafeGuides(); setOpenMenu(null); }}>
+                <span>Title Safe Guides</span>
+                {safeGuides && <Check size={12} color="currentColor" />}
               </button>
             </div>
           )}
         </div>
 
-        <button className="export-btn" onClick={onOpenExport}>
-          <Upload size={13} strokeWidth={2.2} />
-          <span>Export</span>
+        <button className="export-btn" onClick={onOpenExport} title="Share / Export Master Video (⌘E)">
+          <Upload size={12.5} strokeWidth={2.2} />
+          <span>Share</span>
         </button>
       </div>
     </header>
