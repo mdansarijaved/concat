@@ -309,7 +309,9 @@ export function TimelinePanel({
   const handleLanesScroll = () => {
     const vp = lanesViewportRef.current;
     if (vp && headersScrollRef.current) {
-      headersScrollRef.current.scrollTop = vp.scrollTop;
+      if (Math.abs(headersScrollRef.current.scrollTop - vp.scrollTop) > 0.5) {
+        headersScrollRef.current.scrollTop = vp.scrollTop;
+      }
     }
     if (!vp || scrollRafRef.current) return;
     scrollRafRef.current = requestAnimationFrame(() => {
@@ -324,6 +326,14 @@ export function TimelinePanel({
           : { startPx, endPx }
       );
     });
+  };
+
+  const handleHeadersScroll = () => {
+    const hs = headersScrollRef.current;
+    const vp = lanesViewportRef.current;
+    if (hs && vp && Math.abs(vp.scrollTop - hs.scrollTop) > 0.5) {
+      vp.scrollTop = hs.scrollTop;
+    }
   };
 
   const clientXToTime = (clientX: number): number => {
@@ -937,13 +947,31 @@ export function TimelinePanel({
       {/* Multi-Track Body */}
       <div className="timeline-body">
         <div className="track-headers-col">
-          <div className="ruler-corner">
+          <div
+            className="ruler-corner"
+            onWheel={(e) => {
+              if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) > 0 && lanesViewportRef.current) {
+                lanesViewportRef.current.scrollTop += e.deltaY;
+              }
+            }}
+          >
             <span>Storyline</span>
             <span style={{ color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)', fontSize: 9.5 }}>
               {activeSequence.tracks.length}
             </span>
           </div>
-          <div className="track-headers-scroll" ref={headersScrollRef}>
+          <div
+            className="track-headers-scroll"
+            ref={headersScrollRef}
+            onScroll={handleHeadersScroll}
+            onWheel={(e) => {
+              if (e.ctrlKey || e.metaKey) {
+                e.preventDefault();
+                const factor = e.deltaY < 0 ? 1.18 : 0.85;
+                onSetZoom(clamp(zoom * factor, 0.18, 160));
+              }
+            }}
+          >
             {activeSequence.tracks.map((track) => {
               const rowH = TRACK_HEIGHTS[density][track.type];
               const isPrimary = track.id === trackMeta.primaryVideoId;

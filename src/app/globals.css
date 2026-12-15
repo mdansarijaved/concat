@@ -2505,11 +2505,13 @@ button:disabled {
 .track-headers-col {
   width: 162px;
   min-width: 162px;
+  min-height: 0;
   flex-shrink: 0;
   border-right: 1px solid var(--rule-hairline);
   background: var(--bg-secondary);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   z-index: 10;
 }
 
@@ -2525,13 +2527,23 @@ button:disabled {
   font-size: 10px;
   font-weight: 600;
   color: var(--ink-muted);
+  flex-shrink: 0;
 }
 
 .track-headers-scroll {
   flex: 1;
-  overflow-y: hidden;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
   display: flex;
   flex-direction: column;
+  padding-bottom: 35px;
+}
+
+.track-headers-scroll::-webkit-scrollbar {
+  display: none;
 }
 
 .track-header-cell {
@@ -2612,7 +2624,10 @@ button:disabled {
 
 .timeline-lanes-viewport {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   position: relative;
   background: var(--bg-primary);
 }
@@ -2620,6 +2635,7 @@ button:disabled {
 .timeline-canvas-inner {
   position: relative;
   min-height: 100%;
+  padding-bottom: 28px;
 }
 
 .time-ruler {
