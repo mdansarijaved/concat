@@ -4,6 +4,7 @@ import { HybridCompositor } from '../engine/webgpuCompositor';
 import { aiSegmentationEngine } from '../engine/aiSegmentation';
 import { audioEngine } from './audioEngine';
 import { mediaCache } from './mediaLoader';
+import { buildClipStreamKey, WebCodecsExportPool } from './webcodecsExportDecoder';
 import { clampEvenDimension } from '../data/resolutionPresets';
 import { clamp } from './timecode';
 
@@ -332,22 +333,116 @@ async function primeVideoDecoderSink(video: HTMLVideoElement): Promise<void> {
   }
 }
 
+type VideoWithRVFC = HTMLVideoElement & {
+  requestVideoFrameCallback?: (cb: (now: number, meta: { mediaTime?: number }) => void) => number;
+  cancelVideoFrameCallback?: (id: number) => void;
+};
+
 /**
- * Sliding-window LRU isolated DOM-mounted <video> decoder pool for export.
- * - Isolates export seeks from PreviewPanel playback listeners.
- * - Lazily spawns & pre-warms decoders only for clips active or entering [seqTime, seqTime + 8s].
- * - Evicts finished decoders beyond `maxPoolSize` so 45–60 min timelines with 50–150 unique 4K
- *   source files never exhaust Chrome's hardware VideoToolbox decoder limit (~12–16 active decoders).
+ * Seeks an isolated export <video> element and waits not only for the DOM `seeked` event,
+ * but also for Chromium's `requestVideoFrameCallback` so the newly decoded frame is
+ * guaranteed to be committed to the GPU VideoFrameCompositor before WebGPU samples it.
+ */
+function seekVideoAndWaitForPresentedFrame(
+  video: HTMLVideoElement,
+  safeTarget: number,
+  timeoutMs = 2500
+): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const v = video as VideoWithRVFC;
+    let settled = false;
+    let hardTimer = 0;
+    let postSeekTimer = 0;
+    let rvfcId: number | null = null;
+    let seekedFired = false;
+
+    const cleanup = () => {
+      window.clearTimeout(hardTimer);
+      window.clearTimeout(postSeekTimer);
+      video.removeEventListener('seeked', onSeeked);
+      video.removeEventListener('error', onErr);
+      if (rvfcId !== null && typeof v.cancelVideoFrameCallback === 'function') {
+        try {
+          v.cancelVideoFrameCallback(rvfcId);
+        } catch {
+          // ignore
+        }
+        rvfcId = null;
+      }
+    };
+
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(ok);
+    };
+
+    const onFramePresented = () => {
+      rvfcId = null;
+      if (!video.seeking) {
+        done(true);
+      } else if (seekedFired) {
+        done(true);
+      }
+    };
+
+    const onSeeked = () => {
+      seekedFired = true;
+      if (video.seeking) return;
+      if (rvfcId !== null) {
+        // Give Chromium's GPU compositor thread a short window to present the newly decoded frame
+        // (fires immediately on new frames; resolves cleanly if the seek landed on the same source frame).
+        if (!postSeekTimer) {
+          postSeekTimer = window.setTimeout(() => done(true), 45);
+        }
+      } else if (video.readyState >= 2) {
+        done(true);
+      } else if (!postSeekTimer) {
+        postSeekTimer = window.setTimeout(() => done(true), 160);
+      }
+    };
+
+    const onErr = () => done(false);
+
+    if (typeof v.requestVideoFrameCallback === 'function') {
+      try {
+        rvfcId = v.requestVideoFrameCallback(onFramePresented);
+      } catch {
+        rvfcId = null;
+      }
+    }
+
+    video.addEventListener('seeked', onSeeked);
+    video.addEventListener('error', onErr, { once: true });
+    hardTimer = window.setTimeout(() => done(false), timeoutMs);
+
+    try {
+      video.currentTime = safeTarget;
+    } catch {
+      done(false);
+    }
+  });
+}
+
+/**
+ * Hybrid deterministic export decoder pool:
+ * - Tier 1 (Primary): Streaming ISO-BMFF demuxer + sequential WebCodecs hardware VideoDecoder
+ *   (zero random-access seeking, zero GOP re-decoding, zero GPU sink race, zero-copy VideoFrames).
+ * - Tier 2 (Fallback for WebM / rotated MOV / fragmented MP4 / MediaRecorder): Per-stream isolated
+ *   <video> pool synchronized via requestVideoFrameCallback so simultaneous clips sharing the same
+ *   media never race or drop frames.
  */
 class SlidingExportVideoPool {
+  private readonly fps: number;
   private readonly maxPoolSize: number;
   private readonly lookaheadSec: number;
   private readonly sortedVideoClips: TimelineClip[];
   private readonly mediaMap: Map<string, MediaItem>;
+  private readonly webcodecsPool: WebCodecsExportPool | null;
   private readonly videos = new Map<string, HTMLVideoElement>();
   private readonly loadingPromises = new Map<string, Promise<HTMLVideoElement | null>>();
   private readonly lastUsedAt = new Map<string, number>();
-  private readonly activeClipByMedia = new Map<string, string>();
   private readonly seekTimeoutCount = new Map<string, number>();
   private host: HTMLDivElement | null = null;
   private clipCursor = 0;
@@ -358,12 +453,19 @@ class SlidingExportVideoPool {
     startTime: number,
     endTime: number,
     mediaMap: Map<string, MediaItem>,
-    maxPoolSize = 5,
-    lookaheadSec = 8
+    fps = 60,
+    maxPoolSize = 6,
+    lookaheadSec = 8,
+    preferWebCodecs = true
   ) {
+    this.fps = Math.max(1, fps);
     this.mediaMap = mediaMap;
     this.maxPoolSize = maxPoolSize;
     this.lookaheadSec = lookaheadSec;
+    this.webcodecsPool =
+      preferWebCodecs && WebCodecsExportPool.isSupported()
+        ? new WebCodecsExportPool(Math.max(8, maxPoolSize))
+        : null;
 
     const visibleTrackIds = new Set(sequence.tracks.filter((t) => !t.hidden).map((t) => t.id));
     this.sortedVideoClips = sequence.clips
@@ -376,14 +478,18 @@ class SlidingExportVideoPool {
         return Boolean(media && !media.isDemoStillVideo && media.url);
       })
       .sort((a, b) => a.startTime - b.startTime);
+  }
 
-    if (typeof document !== 'undefined' && document.body && this.sortedVideoClips.length > 0) {
+  private ensureHost(): HTMLDivElement | null {
+    if (this.host) return this.host;
+    if (typeof document !== 'undefined' && document.body) {
       this.host = document.createElement('div');
       this.host.setAttribute('aria-hidden', 'true');
       this.host.style.cssText =
         'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;overflow:hidden;';
       document.body.appendChild(this.host);
     }
+    return this.host;
   }
 
   private getWindowClips(seqTime: number): { active: TimelineClip[]; upcoming: TimelineClip[] } {
@@ -414,15 +520,19 @@ class SlidingExportVideoPool {
     return { active, upcoming };
   }
 
-  private async acquireVideo(media: MediaItem, initialTargetSec: number): Promise<HTMLVideoElement | null> {
+  private async acquireFallbackVideo(
+    streamKey: string,
+    media: MediaItem,
+    initialTargetSec: number
+  ): Promise<HTMLVideoElement | null> {
     if (this.disposed) return null;
-    const existing = this.videos.get(media.id);
+    const existing = this.videos.get(streamKey);
     if (existing) {
-      this.lastUsedAt.set(media.id, performance.now());
+      this.lastUsedAt.set(streamKey, performance.now());
       return existing;
     }
 
-    const inFlight = this.loadingPromises.get(media.id);
+    const inFlight = this.loadingPromises.get(streamKey);
     if (inFlight) return inFlight;
 
     const promise = (async (): Promise<HTMLVideoElement | null> => {
@@ -434,14 +544,14 @@ class SlidingExportVideoPool {
       v.preload = 'auto';
       v.playsInline = true;
       v.muted = true;
-      if (this.host) {
+      const host = this.ensureHost();
+      if (host) {
         v.style.cssText = 'width:2px;height:2px;display:block;';
-        this.host.appendChild(v);
+        host.appendChild(v);
       }
       v.src = media.url;
-      this.videos.set(media.id, v);
-      this.lastUsedAt.set(media.id, performance.now());
-      mediaCache.setExportVideoOverrides(this.videos);
+      this.videos.set(streamKey, v);
+      this.lastUsedAt.set(streamKey, performance.now());
 
       await waitVideoReadyState(v, 5000);
       if (this.disposed) return null;
@@ -451,37 +561,35 @@ class SlidingExportVideoPool {
       if (this.disposed) return null;
 
       const safeTarget = getSafeVideoTarget(v, initialTargetSec);
-      if (Math.abs(v.currentTime - safeTarget) > 0.006 || v.seeking) {
-        if (!v.seeking) {
-          try {
-            v.currentTime = safeTarget;
-          } catch {
-            // ignore
-          }
-        }
-        await waitVideoSeeked(v, 1500);
+      const tol = Math.min(0.003, 0.35 / this.fps);
+      if (v.seeking) {
+        await waitVideoSeeked(v, 2500);
+      }
+      if (Math.abs(v.currentTime - safeTarget) > tol) {
+        await seekVideoAndWaitForPresentedFrame(v, safeTarget, 2500);
       }
       return v;
     })().finally(() => {
-      this.loadingPromises.delete(media.id);
+      this.loadingPromises.delete(streamKey);
     });
 
-    this.loadingPromises.set(media.id, promise);
+    this.loadingPromises.set(streamKey, promise);
     return promise;
   }
 
-  private evictIfNeeded(protectedIds: Set<string>) {
-    const cap = Math.max(this.maxPoolSize, protectedIds.size);
+  private evictIfNeeded(protectedStreamKeys: Set<string>) {
+    this.webcodecsPool?.evictIdleStreams(protectedStreamKeys);
+
+    const cap = Math.max(this.maxPoolSize, protectedStreamKeys.size);
     if (this.videos.size <= cap) return;
 
     const candidates = Array.from(this.videos.keys())
-      .filter((id) => !protectedIds.has(id) && !this.loadingPromises.has(id))
+      .filter((key) => !protectedStreamKeys.has(key) && !this.loadingPromises.has(key))
       .sort((a, b) => (this.lastUsedAt.get(a) ?? 0) - (this.lastUsedAt.get(b) ?? 0));
 
-    let changed = false;
     while (this.videos.size > cap && candidates.length > 0) {
-      const evictId = candidates.shift()!;
-      const v = this.videos.get(evictId);
+      const evictKey = candidates.shift()!;
+      const v = this.videos.get(evictKey);
       if (v) {
         try {
           v.pause();
@@ -492,119 +600,195 @@ class SlidingExportVideoPool {
           // ignore
         }
       }
-      this.videos.delete(evictId);
-      this.lastUsedAt.delete(evictId);
-      this.activeClipByMedia.delete(evictId);
-      this.seekTimeoutCount.delete(evictId);
-      changed = true;
-    }
-
-    if (changed) {
-      mediaCache.setExportVideoOverrides(this.videos);
+      this.videos.delete(evictKey);
+      this.lastUsedAt.delete(evictKey);
+      this.seekTimeoutCount.delete(evictKey);
     }
   }
 
-  /** Pre-warms videos at the starting sequence timestamp before frame 0 renders. */
+  /** Pre-warms demuxers/decoders at the starting sequence timestamp before frame 0 renders. */
   async primeInitial(startTime: number): Promise<void> {
     const { active, upcoming } = this.getWindowClips(startTime);
-    const initialList = [...active, ...upcoming.slice(0, 2)];
-    const seen = new Set<string>();
+    const initialList = [...active, ...upcoming.slice(0, 4)];
+
+    // 1. Pre-parse MP4/MOV moov headers in parallel for unique active & upcoming media
+    const webcodecsSupportedMedia = new Set<string>();
+    if (this.webcodecsPool) {
+      const uniqueMedia = new Map<string, MediaItem>();
+      for (const clip of initialList) {
+        if (!clip.mediaId || uniqueMedia.has(clip.mediaId)) continue;
+        const media = this.mediaMap.get(clip.mediaId);
+        if (media) uniqueMedia.set(media.id, media);
+      }
+      await Promise.all(
+        Array.from(uniqueMedia.values()).map(async (media) => {
+          const ok = await this.webcodecsPool!.prepareMedia(media);
+          if (ok) webcodecsSupportedMedia.add(media.id);
+        })
+      );
+    }
+
+    if (this.disposed) return;
+
+    // 2. Only spawn isolated <video> fallbacks for clips whose media cannot use WebCodecs
+    const seenStreams = new Set<string>();
     const tasks: Promise<unknown>[] = [];
+    const fallbackByMedia = new Map<string, HTMLVideoElement>();
 
     for (const clip of initialList) {
-      if (!clip.mediaId || seen.has(clip.mediaId)) continue;
-      if (seen.size >= this.maxPoolSize) break;
+      if (!clip.mediaId) continue;
+      if (webcodecsSupportedMedia.has(clip.mediaId)) continue;
+      const streamKey = buildClipStreamKey(clip);
+      if (seenStreams.has(streamKey)) continue;
+      if (seenStreams.size >= this.maxPoolSize) break;
       const media = this.mediaMap.get(clip.mediaId);
       if (!media) continue;
-      seen.add(media.id);
+      seenStreams.add(streamKey);
       const speed = clip.audio?.speed ?? 1;
       const offsetAtStart = Math.max(0, startTime - clip.startTime) * speed;
       const initialTarget = clamp(clip.trimStart + offsetAtStart, 0, Math.max(0.1, media.duration));
-      tasks.push(this.acquireVideo(media, initialTarget));
+      tasks.push(
+        this.acquireFallbackVideo(streamKey, media, initialTarget).then((v) => {
+          if (v && !fallbackByMedia.has(media.id)) {
+            fallbackByMedia.set(media.id, v);
+          }
+        })
+      );
     }
 
     if (tasks.length > 0) {
       await Promise.all(tasks);
     }
-    mediaCache.setExportVideoOverrides(this.videos);
+
+    // For MediaRecorder WebM fallback (when webcodecsPool is disabled), keep media-level overrides wired
+    if (!this.webcodecsPool && fallbackByMedia.size > 0) {
+      mediaCache.setExportVideoOverrides(fallbackByMedia);
+    }
   }
 
-  /** Seeks every active clip precisely to seqTime, pre-warms upcoming clips, and evicts idle decoders. */
+  /**
+   * Decodes or seeks every active clip precisely to seqTime with zero multi-clip contention,
+   * attaches per-clip overrides for the compositor, and evicts idle decoders.
+   */
   async syncAndWait(seqTime: number): Promise<void> {
     const { active, upcoming } = this.getWindowClips(seqTime);
-    const protectedIds = new Set<string>();
-    active.forEach((c) => c.mediaId && protectedIds.add(c.mediaId));
-    upcoming.forEach((c) => c.mediaId && protectedIds.add(c.mediaId));
+    const protectedStreamKeys = new Set<string>();
+    active.forEach((c) => protectedStreamKeys.add(buildClipStreamKey(c)));
+    upcoming.forEach((c) => protectedStreamKeys.add(buildClipStreamKey(c)));
 
-    // Fire-and-forget pre-warm for upcoming clips entering within lookaheadSec
-    for (const up of upcoming) {
-      if (!up.mediaId) continue;
-      if (this.videos.has(up.mediaId) || this.loadingPromises.has(up.mediaId)) continue;
-      if (this.videos.size + this.loadingPromises.size >= Math.max(this.maxPoolSize, protectedIds.size)) {
-        break;
+    // Fire-and-forget pre-parse / pre-warm for upcoming clips entering within lookaheadSec
+    if (this.webcodecsPool) {
+      for (const up of upcoming) {
+        if (!up.mediaId) continue;
+        const media = this.mediaMap.get(up.mediaId);
+        if (media) {
+          void this.webcodecsPool.prepareMedia(media);
+        }
       }
-      const media = this.mediaMap.get(up.mediaId);
-      if (media) {
-        void this.acquireVideo(media, clamp(up.trimStart, 0, Math.max(0.1, media.duration)));
+    } else {
+      for (const up of upcoming) {
+        if (!up.mediaId) continue;
+        const streamKey = buildClipStreamKey(up);
+        if (this.videos.has(streamKey) || this.loadingPromises.has(streamKey)) continue;
+        if (this.videos.size + this.loadingPromises.size >= Math.max(this.maxPoolSize, protectedStreamKeys.size)) {
+          break;
+        }
+        const media = this.mediaMap.get(up.mediaId);
+        if (media) {
+          void this.acquireFallbackVideo(streamKey, media, clamp(up.trimStart, 0, Math.max(0.1, media.duration)));
+        }
       }
     }
 
-    // Wait for every currently active video clip to be ready, woken, and accurately seeked
-    const activeTasks = active.map(async (clip) => {
-      if (!clip.mediaId) return;
+    // Group active clips by streamKey so clips sharing the exact same source + timing
+    // decode/seek ONCE and share the exact same VideoFrame / <video> with zero race conditions!
+    const groupedStreams = new Map<string, { rep: TimelineClip; media: MediaItem; clips: TimelineClip[] }>();
+    for (const clip of active) {
+      if (!clip.mediaId) continue;
       const media = this.mediaMap.get(clip.mediaId);
-      if (!media) return;
+      if (!media) continue;
+      const key = buildClipStreamKey(clip);
+      const group = groupedStreams.get(key);
+      if (group) {
+        group.clips.push(clip);
+      } else {
+        groupedStreams.set(key, { rep: clip, media, clips: [clip] });
+      }
+    }
 
-      const speed = clip.audio?.speed ?? 1;
-      const localTime = (seqTime - clip.startTime) * speed;
-      const sourceTime = clamp(localTime + clip.trimStart, 0, Math.max(0.1, media.duration));
+    const frameOverrides = new Map<string, VideoFrame>();
+    const videoOverrides = new Map<string, HTMLVideoElement>();
+    const seekTolerance = Math.min(0.003, 0.35 / this.fps);
 
-      const v = await this.acquireVideo(media, sourceTime);
+    const streamTasks = Array.from(groupedStreams.entries()).map(async ([streamKey, group]) => {
+      const { rep, media, clips } = group;
+      const speed = rep.audio?.speed ?? 1;
+      const localTime = (seqTime - rep.startTime) * speed;
+      const sourceTime = clamp(localTime + rep.trimStart, 0, Math.max(0.1, media.duration));
+
+      // Tier 1: Deterministic sequential WebCodecs hardware decoder (zero seek, zero GPU sink race)
+      if (this.webcodecsPool) {
+        const frame = await this.webcodecsPool.getFrameForClip(rep, media, sourceTime);
+        if (frame && !this.disposed) {
+          for (const c of clips) {
+            frameOverrides.set(c.id, frame);
+          }
+          return;
+        }
+      }
+
+      // Tier 2: Isolated per-stream <video> fallback synchronized with requestVideoFrameCallback
+      const v = await this.acquireFallbackVideo(streamKey, media, sourceTime);
       if (!v || this.disposed) return;
 
       if (v.readyState < 2) {
-        await waitVideoReadyState(v, 2500);
+        await waitVideoReadyState(v, 3000);
       }
 
-      const now = performance.now();
-      this.activeClipByMedia.set(media.id, clip.id);
-      this.lastUsedAt.set(media.id, now);
-
+      this.lastUsedAt.set(streamKey, performance.now());
       if (!v.paused) v.pause();
 
-      const priorTimeouts = this.seekTimeoutCount.get(media.id) ?? 0;
-      const seekBudgetMs = priorTimeouts >= 2 ? 450 : 1200;
+      const priorTimeouts = this.seekTimeoutCount.get(streamKey) ?? 0;
+      const seekBudgetMs = priorTimeouts >= 3 ? 1200 : 2500;
 
       const safeTarget = getSafeVideoTarget(v, sourceTime);
       if (v.seeking) {
         await waitVideoSeeked(v, seekBudgetMs);
       }
 
-      if (Math.abs(v.currentTime - safeTarget) > 0.006) {
-        try {
-          v.currentTime = safeTarget;
-        } catch {
-          return;
-        }
-        const ok = await waitVideoSeeked(v, seekBudgetMs);
+      if (Math.abs(v.currentTime - safeTarget) > seekTolerance) {
+        const ok = await seekVideoAndWaitForPresentedFrame(v, safeTarget, seekBudgetMs);
         if (ok) {
-          this.seekTimeoutCount.set(media.id, 0);
+          this.seekTimeoutCount.set(streamKey, 0);
         } else {
-          this.seekTimeoutCount.set(media.id, priorTimeouts + 1);
+          this.seekTimeoutCount.set(streamKey, priorTimeouts + 1);
         }
+      }
+
+      for (const c of clips) {
+        videoOverrides.set(c.id, v);
       }
     });
 
-    if (activeTasks.length > 0) {
-      await Promise.all(activeTasks);
+    if (streamTasks.length > 0) {
+      await Promise.all(streamTasks);
     }
 
-    this.evictIfNeeded(protectedIds);
+    if (!this.disposed) {
+      mediaCache.setExportClipOverrides(
+        frameOverrides.size > 0 ? frameOverrides : null,
+        videoOverrides.size > 0 ? videoOverrides : null
+      );
+    }
+
+    this.evictIfNeeded(protectedStreamKeys);
   }
 
   dispose() {
     this.disposed = true;
+    mediaCache.setExportClipOverrides(null, null);
     mediaCache.setExportVideoOverrides(null);
+    this.webcodecsPool?.dispose();
     this.videos.forEach((v) => {
       try {
         v.pause();
@@ -618,7 +802,6 @@ class SlidingExportVideoPool {
     this.videos.clear();
     this.loadingPromises.clear();
     this.lastUsedAt.clear();
-    this.activeClipByMedia.clear();
     this.seekTimeoutCount.clear();
     if (this.host && this.host.parentNode) {
       this.host.parentNode.removeChild(this.host);
@@ -696,7 +879,7 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
     mediaCache.pauseAllVideos();
 
     emitProgress(0, 'Preparing Video Decoders', true);
-    const videoPool = new SlidingExportVideoPool(sequence, startTime, endTime, mediaMap, 5, 8);
+    const videoPool = new SlidingExportVideoPool(sequence, startTime, endTime, mediaMap, fps, 6, 8, true);
     await videoPool.primeInitial(startTime);
     if (shouldAbort()) {
       videoPool.dispose();
@@ -1151,7 +1334,7 @@ export async function exportTimelineToVideo(opts: Mp4ExportOptions): Promise<Mp4
     recorder.onstop = () => resolve(new Blob(chunks, { type: chosen.mime }));
   });
 
-  const fallbackPool = new SlidingExportVideoPool(sequence, startTime, endTime, mediaMap, 5, 8);
+  const fallbackPool = new SlidingExportVideoPool(sequence, startTime, endTime, mediaMap, fps, 5, 8, false);
   await fallbackPool.primeInitial(startTime);
   try {
     compositor.render(w, h, sequence, startTime, mediaMap, { isPlaying: false, exactSeek: true, isExport: true });

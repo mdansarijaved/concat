@@ -1197,6 +1197,39 @@ export class HybridCompositor {
     return this.uploadExternalSourceTexture(mediaId, img, w, h, `${img.src}_${w}x${h}`);
   }
 
+  private getOrUploadDecodedVideoFrameTexture(
+    cacheKey: string,
+    frame: VideoFrame,
+    isExport = false
+  ): CachedGpuTexture | null {
+    let w = frame.displayWidth || frame.codedWidth;
+    let h = frame.displayHeight || frame.codedHeight;
+    if (w <= 0 || h <= 0) return null;
+    const maxDim = isExport ? this.maxTextureDim : Math.min(this.maxTextureDim, 1920);
+    if (w > maxDim || h > maxDim) {
+      const k = maxDim / Math.max(w, h);
+      w = Math.max(2, Math.round(w * k));
+      h = Math.max(2, Math.round(h * k));
+    }
+    const hash = `vf_${w}x${h}_${frame.timestamp}`;
+    const existing = this.imageTexCache.get(cacheKey);
+    if (existing && existing.hash === hash) return existing;
+
+    if (!this.scratchVideoCanvas && typeof document !== 'undefined') {
+      this.scratchVideoCanvas = document.createElement('canvas');
+      this.scratchVideoCtx = this.scratchVideoCanvas.getContext('2d', { alpha: false });
+    }
+    if (!this.scratchVideoCanvas || !this.scratchVideoCtx) return null;
+    if (this.scratchVideoCanvas.width !== w) this.scratchVideoCanvas.width = w;
+    if (this.scratchVideoCanvas.height !== h) this.scratchVideoCanvas.height = h;
+    try {
+      this.scratchVideoCtx.drawImage(frame, 0, 0, w, h);
+    } catch {
+      return null;
+    }
+    return this.uploadExternalSourceTexture(cacheKey, this.scratchVideoCanvas, w, h, hash);
+  }
+
   private getOrUploadVideoFrameTexture(
     mediaId: string,
     video: HTMLVideoElement,
@@ -1505,11 +1538,14 @@ export class HybridCompositor {
       ],
     });
 
+    const importedFrameTex = new Map<VideoFrame, GPUExternalTexture>();
+    const importedVideoTex = new Map<HTMLVideoElement, GPUExternalTexture>();
+
     for (const clip of activeVisuals) {
       if (uniformCursor >= this.layerUniformPool.length) break;
       const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
       if (!media) continue;
-      const loaded = mediaCache.get(media, Boolean(options?.isExport));
+      const loaded = mediaCache.get(media, Boolean(options?.isExport), clip.id);
       if (!loaded) continue;
 
       const speed = clip.audio?.speed ?? 1;
@@ -1522,22 +1558,60 @@ export class HybridCompositor {
       let srcW = 1920;
       let srcH = 1080;
 
-      if (loaded.kind === 'video' && loaded.videoEl) {
+      if (loaded.kind === 'video' && loaded.videoFrame) {
+        const vf = loaded.videoFrame;
+        srcW = vf.displayWidth || vf.codedWidth || 1920;
+        srcH = vf.displayHeight || vf.codedHeight || 1080;
+        const existingExt = importedFrameTex.get(vf);
+        if (existingExt) {
+          externalTex = existingExt;
+          isExternalVideo = true;
+        } else {
+          try {
+            externalTex = device.importExternalTexture({ source: vf });
+            importedFrameTex.set(vf, externalTex);
+            isExternalVideo = true;
+          } catch {
+            cachedImg = this.getOrUploadDecodedVideoFrameTexture(
+              options?.isExport ? `${clip.id}_vf` : `${media.id}_vf`,
+              vf,
+              Boolean(options?.isExport)
+            );
+            if (cachedImg) {
+              srcW = cachedImg.width;
+              srcH = cachedImg.height;
+            }
+          }
+        }
+      } else if (loaded.kind === 'video' && loaded.videoEl) {
         if (!options?.skipVideoSync) {
           mediaCache.syncVideoElement(loaded.videoEl, sourceTime, Boolean(options?.isPlaying), speed, Boolean(options?.exactSeek));
         }
         if (loaded.videoEl.readyState >= 2) {
-          try {
-            externalTex = device.importExternalTexture({ source: loaded.videoEl });
+          const existingExt = importedVideoTex.get(loaded.videoEl);
+          if (existingExt) {
+            externalTex = existingExt;
             isExternalVideo = true;
             srcW = loaded.videoEl.videoWidth || 1920;
             srcH = loaded.videoEl.videoHeight || 1080;
-          } catch {
-            // If WebGPU external video sink isn't active yet on paused/offscreen video, copy decoded frame directly
-            cachedImg = this.getOrUploadVideoFrameTexture(media.id, loaded.videoEl, Boolean(options?.isExport));
-            if (cachedImg) {
-              srcW = cachedImg.width;
-              srcH = cachedImg.height;
+          } else {
+            try {
+              externalTex = device.importExternalTexture({ source: loaded.videoEl });
+              importedVideoTex.set(loaded.videoEl, externalTex);
+              isExternalVideo = true;
+              srcW = loaded.videoEl.videoWidth || 1920;
+              srcH = loaded.videoEl.videoHeight || 1080;
+            } catch {
+              // If WebGPU external video sink isn't active yet on paused/offscreen video, copy decoded frame directly
+              cachedImg = this.getOrUploadVideoFrameTexture(
+                options?.isExport ? clip.id : media.id,
+                loaded.videoEl,
+                Boolean(options?.isExport)
+              );
+              if (cachedImg) {
+                srcW = cachedImg.width;
+                srcH = cachedImg.height;
+              }
             }
           }
         }
@@ -1619,7 +1693,9 @@ export class HybridCompositor {
       const ai = clip.aiCutout;
       if (ai?.enabled) {
         const aiSource =
-          loaded.kind === 'video' && loaded.videoEl && loaded.videoEl.readyState >= 2
+          loaded.kind === 'video' && loaded.videoFrame
+            ? loaded.videoFrame
+            : loaded.kind === 'video' && loaded.videoEl && loaded.videoEl.readyState >= 2
             ? loaded.videoEl
             : loaded.imageEl && loaded.ready
             ? loaded.imageEl

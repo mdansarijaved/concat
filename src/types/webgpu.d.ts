@@ -57,7 +57,7 @@ interface GPUDevice {
     entries: Array<{ binding: number; resource: unknown }>;
   }): GPUBindGroup;
   createCommandEncoder(descriptor?: { label?: string }): GPUCommandEncoder;
-  importExternalTexture(descriptor: { source: HTMLVideoElement }): GPUExternalTexture;
+  importExternalTexture(descriptor: { source: HTMLVideoElement | VideoFrame }): GPUExternalTexture;
   destroy(): void;
 }
 
@@ -76,7 +76,7 @@ interface GPUQueue {
     size: [number, number, number?]
   ): void;
   copyExternalImageToTexture(
-    source: { source: HTMLImageElement | HTMLCanvasElement | ImageBitmap | OffscreenCanvas; flipY?: boolean },
+    source: { source: HTMLImageElement | HTMLCanvasElement | ImageBitmap | OffscreenCanvas | VideoFrame; flipY?: boolean },
     destination: { texture: GPUTexture; premultipliedAlpha?: boolean },
     copySize: [number, number]
   ): void;

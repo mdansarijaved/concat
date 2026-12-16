@@ -8,6 +8,7 @@ export interface LoadedMediaAsset {
   imageEl?: HTMLImageElement;
   fallbackImageEl?: HTMLImageElement;
   videoEl?: HTMLVideoElement;
+  videoFrame?: VideoFrame;
   audioBuffer?: AudioBuffer;
   ready: boolean;
 }
@@ -20,6 +21,8 @@ class MediaCacheManager {
   private decodeCtx: AudioContext | null = null;
   private listeners = new Set<() => void>();
   private exportVideoOverrides: Map<string, LoadedMediaAsset> | null = null;
+  private exportClipFrameOverrides: Map<string, VideoFrame> | null = null;
+  private exportClipVideoOverrides: Map<string, HTMLVideoElement> | null = null;
   private videoHost: HTMLDivElement | null = null;
   private playPending = new WeakSet<HTMLVideoElement>();
   private lastSeekTarget = new WeakMap<HTMLVideoElement, number>();
@@ -62,6 +65,18 @@ class MediaCacheManager {
     this.exportVideoOverrides = next;
   }
 
+  /**
+   * Per-clip zero-copy VideoFrame & isolated <video> overrides for deterministic MP4 export.
+   * Keyed by clip.id so multiple simultaneous clips using the same source media never collide.
+   */
+  setExportClipOverrides(
+    frames: Map<string, VideoFrame> | null,
+    videos: Map<string, HTMLVideoElement> | null
+  ) {
+    this.exportClipFrameOverrides = frames;
+    this.exportClipVideoOverrides = videos;
+  }
+
   getDecodeAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.decodeCtx) {
@@ -91,15 +106,41 @@ class MediaCacheManager {
     });
   }
 
-  get(item: MediaItem, forExport = false): LoadedMediaAsset | undefined {
+  get(item: MediaItem, forExport = false, clipId?: string): LoadedMediaAsset | undefined {
     if (typeof window === 'undefined') return undefined;
     if (!item.url) return undefined;
 
-    if (forExport && item.kind === 'video' && this.exportVideoOverrides) {
-      const override = this.exportVideoOverrides.get(item.id);
-      if (override) {
-        override.ready = Boolean(override.videoEl && override.videoEl.readyState >= 2);
-        return override;
+    if (forExport && item.kind === 'video') {
+      if (clipId && this.exportClipFrameOverrides) {
+        const videoFrame = this.exportClipFrameOverrides.get(clipId);
+        if (videoFrame) {
+          const existing = this.cache.get(item.id);
+          return {
+            kind: 'video',
+            videoFrame,
+            fallbackImageEl: existing?.fallbackImageEl,
+            ready: true,
+          };
+        }
+      }
+      if (clipId && this.exportClipVideoOverrides) {
+        const videoEl = this.exportClipVideoOverrides.get(clipId);
+        if (videoEl) {
+          const existing = this.cache.get(item.id);
+          return {
+            kind: 'video',
+            videoEl,
+            fallbackImageEl: existing?.fallbackImageEl,
+            ready: videoEl.readyState >= 2,
+          };
+        }
+      }
+      if (this.exportVideoOverrides) {
+        const override = this.exportVideoOverrides.get(item.id);
+        if (override) {
+          override.ready = Boolean(override.videoEl && override.videoEl.readyState >= 2);
+          return override;
+        }
       }
     }
 
@@ -393,6 +434,8 @@ class MediaCacheManager {
   /** Resets seek/play locks and wakes any preview decoders evicted during heavy export. */
   rehydrateVideosAfterExport() {
     this.exportVideoOverrides = null;
+    this.exportClipFrameOverrides = null;
+    this.exportClipVideoOverrides = null;
     const host = this.ensureVideoHost();
     this.cache.forEach((entry) => {
       const v = entry.videoEl;

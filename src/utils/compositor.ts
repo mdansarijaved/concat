@@ -241,19 +241,23 @@ export function renderCompositeFrame(
   for (const clip of activeVisualClips) {
     const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
     if (!media) continue;
-    const loaded = mediaCache.get(media, Boolean(options?.isExport));
+    const loaded = mediaCache.get(media, Boolean(options?.isExport), clip.id);
     if (!loaded) continue;
 
     const speed = clip.audio?.speed ?? 1;
     const localTime = (currentTime - clip.startTime) * speed;
     const sourceTime = clamp(localTime + clip.trimStart, 0, Math.max(0.1, media.duration));
 
-    // Sync real HTMLVideoElement cleanly with instant poster fallback while buffering
-    let sourceEl: HTMLImageElement | HTMLVideoElement | undefined;
+    // Sync real HTMLVideoElement or zero-copy WebCodecs VideoFrame cleanly with instant poster fallback
+    let sourceEl: HTMLImageElement | HTMLVideoElement | VideoFrame | undefined;
     let srcW = 1920;
     let srcH = 1080;
 
-    if (loaded.kind === 'video' && loaded.videoEl) {
+    if (loaded.kind === 'video' && loaded.videoFrame) {
+      sourceEl = loaded.videoFrame;
+      srcW = loaded.videoFrame.displayWidth || loaded.videoFrame.codedWidth || 1920;
+      srcH = loaded.videoFrame.displayHeight || loaded.videoFrame.codedHeight || 1080;
+    } else if (loaded.kind === 'video' && loaded.videoEl) {
       const v = loaded.videoEl;
       if (!options?.skipVideoSync) {
         mediaCache.syncVideoElement(v, sourceTime, Boolean(options?.isPlaying), speed, Boolean(options?.exactSeek));

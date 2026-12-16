@@ -155,16 +155,24 @@ class AiSegmentationEngine {
 
   private runInferenceIntoEntry(
     entry: ClipAiMatteEntry,
-    source: HTMLVideoElement | HTMLImageElement,
+    source: HTMLVideoElement | HTMLImageElement | VideoFrame,
     frameKey: string,
     temporalSmooth: boolean
   ): boolean {
     if (!this.segmenter || typeof document === 'undefined') return false;
 
-    const srcW =
-      source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
-    const srcH =
-      source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
+    let srcW = 0;
+    let srcH = 0;
+    if (source instanceof HTMLVideoElement) {
+      srcW = source.videoWidth;
+      srcH = source.videoHeight;
+    } else if (source instanceof HTMLImageElement) {
+      srcW = source.naturalWidth;
+      srcH = source.naturalHeight;
+    } else {
+      srcW = source.displayWidth || source.codedWidth;
+      srcH = source.displayHeight || source.codedHeight;
+    }
     if (srcW < 2 || srcH < 2) return false;
 
     // Downscale cleanly into 256px-wide input matching selfie_segmenter_landscape native geometry
@@ -252,7 +260,7 @@ class AiSegmentationEngine {
    */
   getAiMaskCanvas(
     clipId: string,
-    source: HTMLVideoElement | HTMLImageElement,
+    source: HTMLVideoElement | HTMLImageElement | VideoFrame,
     sourceTime: number,
     options?: { isPlaying?: boolean; isExport?: boolean }
   ): { canvas: HTMLCanvasElement; hash: string; ready: boolean } | null {
@@ -342,7 +350,7 @@ class AiSegmentationEngine {
     for (const clip of aiClips) {
       const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
       if (!media) continue;
-      const loaded = mediaCache.get(media, true);
+      const loaded = mediaCache.get(media, true, clip.id);
       if (!loaded) continue;
 
       const speed = clip.audio?.speed ?? 1;
@@ -350,7 +358,9 @@ class AiSegmentationEngine {
       const sourceTime = clamp(localTime + clip.trimStart, 0, Math.max(0.1, media.duration));
 
       const source =
-        loaded.videoEl && loaded.videoEl.readyState >= 2
+        loaded.videoFrame
+          ? loaded.videoFrame
+          : loaded.videoEl && loaded.videoEl.readyState >= 2
           ? loaded.videoEl
           : loaded.imageEl && loaded.ready
           ? loaded.imageEl

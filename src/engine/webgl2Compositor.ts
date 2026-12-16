@@ -813,22 +813,33 @@ export class WebGL2Compositor {
 
   private uploadMediaSource(
     key: string,
-    source: HTMLImageElement | HTMLVideoElement,
-    isVideo: boolean
+    source: HTMLImageElement | HTMLVideoElement | VideoFrame,
+    kind: 'image' | 'video' | 'videoFrame'
   ): CachedGLTex | null {
     const gl = this.gl;
-    const w = isVideo
-      ? (source as HTMLVideoElement).videoWidth
-      : (source as HTMLImageElement).naturalWidth;
-    const h = isVideo
-      ? (source as HTMLVideoElement).videoHeight
-      : (source as HTMLImageElement).naturalHeight;
+    const w =
+      kind === 'videoFrame'
+        ? (source as VideoFrame).displayWidth || (source as VideoFrame).codedWidth
+        : kind === 'video'
+        ? (source as HTMLVideoElement).videoWidth
+        : (source as HTMLImageElement).naturalWidth;
+    const h =
+      kind === 'videoFrame'
+        ? (source as VideoFrame).displayHeight || (source as VideoFrame).codedHeight
+        : kind === 'video'
+        ? (source as HTMLVideoElement).videoHeight
+        : (source as HTMLImageElement).naturalHeight;
     if (!w || !h) return null;
 
     const existing = this.mediaTexCache.get(key);
-    const hash = isVideo ? `vid_${(source as HTMLVideoElement).currentTime.toFixed(4)}` : `${(source as HTMLImageElement).src}_${w}x${h}`;
+    const hash =
+      kind === 'videoFrame'
+        ? `vf_${(source as VideoFrame).timestamp}_${w}x${h}`
+        : kind === 'video'
+        ? `vid_${(source as HTMLVideoElement).currentTime.toFixed(4)}`
+        : `${(source as HTMLImageElement).src}_${w}x${h}`;
 
-    if (existing && !isVideo && existing.hash === hash) {
+    if (existing && (kind === 'image' || kind === 'videoFrame') && existing.hash === hash) {
       return existing;
     }
 
@@ -986,7 +997,7 @@ export class WebGL2Compositor {
     for (const clip of activeVisuals) {
       const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
       if (!media) continue;
-      const loaded = mediaCache.get(media, Boolean(options?.isExport));
+      const loaded = mediaCache.get(media, Boolean(options?.isExport), clip.id);
       if (!loaded) continue;
 
       const speed = clip.audio?.speed ?? 1;
@@ -994,17 +1005,27 @@ export class WebGL2Compositor {
       const sourceTime = clamp(localTime + clip.trimStart, 0, Math.max(0.1, media.duration));
 
       let uploaded: CachedGLTex | null = null;
-      if (loaded.kind === 'video' && loaded.videoEl) {
+      if (loaded.kind === 'video' && loaded.videoFrame) {
+        uploaded = this.uploadMediaSource(
+          options?.isExport ? `clip_${clip.id}` : media.id,
+          loaded.videoFrame,
+          'videoFrame'
+        );
+      } else if (loaded.kind === 'video' && loaded.videoEl) {
         if (!options?.skipVideoSync) {
           mediaCache.syncVideoElement(loaded.videoEl, sourceTime, Boolean(options?.isPlaying), speed, Boolean(options?.exactSeek));
         }
         if (loaded.videoEl.readyState >= 2) {
-          uploaded = this.uploadMediaSource(media.id, loaded.videoEl, true);
+          uploaded = this.uploadMediaSource(
+            options?.isExport ? `clip_${clip.id}` : media.id,
+            loaded.videoEl,
+            'video'
+          );
         } else if (loaded.fallbackImageEl && loaded.fallbackImageEl.complete) {
-          uploaded = this.uploadMediaSource(`${media.id}_thumb`, loaded.fallbackImageEl, false);
+          uploaded = this.uploadMediaSource(`${media.id}_thumb`, loaded.fallbackImageEl, 'image');
         }
       } else if (loaded.imageEl && loaded.ready) {
-        uploaded = this.uploadMediaSource(media.id, loaded.imageEl, false);
+        uploaded = this.uploadMediaSource(media.id, loaded.imageEl, 'image');
       }
 
       if (!uploaded) continue;
